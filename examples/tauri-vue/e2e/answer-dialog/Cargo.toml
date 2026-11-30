@@ -1,0 +1,13 @@
+[package]
+name = "answer-dialog"
+description = "Only for live tests under Xvfb: acts as the user and answers the example app's native dialog with XTEST"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Outside the workspace: it is part of neither the plugin nor the app.
+[workspace]
+
+[dependencies]
+x11rb = { version = "0.13", features = ["xtest"] }

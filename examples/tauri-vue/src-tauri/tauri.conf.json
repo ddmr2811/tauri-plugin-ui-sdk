@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ui-sdk-tauri-vue-example",
+  "identifier": "dev.uisdk.example",
+  "build": {
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "UI SDK + Tauri",
+        "width": 640,
+        "height": 720
+      },
+      {
+        "label": "overlay",
+        "title": "UI SDK + Tauri (overlay)",
+        "width": 640,
+        "height": 720,
+        "x": 660,
+        "y": 0
+      },
+      {
+        "label": "intruder",
+        "title": "UI SDK + Tauri (not allowed)",
+        "width": 480,
+        "height": 360,
+        "x": 1320,
+        "y": 0
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.png", "icons/icon.ico"]
+  }
+}

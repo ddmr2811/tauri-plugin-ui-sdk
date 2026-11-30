@@ -1,0 +1,34 @@
+[package]
+name = "tauri-plugin-ui-sdk"
+description = "Unofficial Tauri 2 plugin, not affiliated with Vercel: lets a local MCP agent drive the UI of an app built with UI SDK, without screenshots"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+keywords = ["tauri", "tauri-plugin", "mcp", "agent", "ui-sdk"]
+categories = ["gui", "development-tools::testing"]
+links = "tauri-plugin-ui-sdk"
+
+[features]
+agent = ["dep:serde_json", "dep:tauri-plugin-ui-sdk-core", "dep:gtk", "dep:windows-sys"]
+
+[dependencies]
+tauri = "2.13"
+serde_json = { version = "1", optional = true }
+tauri-plugin-ui-sdk-core = { version = "=0.1.0", path = "../tauri-plugin-ui-sdk-core", optional = true }
+
+# Native confirmation (`confirm`): GTK on Linux and TaskDialog on Windows, both already used by Tauri.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.19", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_UI_Controls", "Win32_UI_WindowsAndMessaging"] }
+
+[package.metadata.docs.rs]
+features = ["agent"]
+
+[build-dependencies]
+tauri-plugin = { version = "2.8", features = ["build"] }

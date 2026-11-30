@@ -1,0 +1,10 @@
+tauri-plugin-ui-sdk
+Copyright 2026 ddmr2811
+
+This is an unofficial, community project. It is not affiliated with,
+endorsed by, or sponsored by Vercel or Vercel Labs.
+
+It is designed to work with UI SDK by Vercel Labs
+(https://github.com/vercel-labs/ui), licensed under Apache-2.0. It does not
+include or redistribute any UI SDK code: apps that use it install UI SDK
+themselves.

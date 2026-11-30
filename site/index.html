@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en" data-type="software" data-radius="sharp" data-ground="sand" data-buttons="pill" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>tauri-plugin-ui-sdk: an agent bridge for Tauri apps</title>
+<meta name="description" content="A local AI agent drives a Tauri 2 app built with UI SDK through the app's own components, without screenshots. Unofficial.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="tauri-plugin-ui-sdk: an agent bridge for Tauri apps">
+<meta property="og:description" content="A local agent drives a Tauri 2 app through its own components, without screenshots.">
+<meta property="og:image" content="share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#161c1a">
+<!-- canonical: no domain yet -->
+<meta name="site-kind" content="software">
+<meta name="page-type" content="software">
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/backgrounds/backgrounds.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<link rel="stylesheet" href="assets/icons/icon.css">
+<link rel="stylesheet" href="assets/ui/base.css">
+<link rel="stylesheet" href="assets/diagrams/diagram.css">
+<link rel="stylesheet" href="assets/moments/counter-rolls/moment.css">
+<style>
+@font-face {
+  font-family: "Instrument Sans";
+  font-style: normal;
+  font-weight: 400 700;
+  font-stretch: 75% 100%;
+  font-display: swap;
+  src: url("fonts/instrument-sans-var-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "DM Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/dm-mono-400-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "DM Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("fonts/dm-mono-500-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+:root {
+  --p-bg: #161c1a; --p-surface: #1f2725; --p-ink: #e3e2da; --p-muted: #8e948d;
+  --p-accent: #9fc7b8; --p-accent-ink: #161c1a; --p-action: #9fc7b8; --p-action-ink: #161c1a;
+  --p-inv-bg: #e3e2da; --p-inv-surface: #d3d2cb; --p-inv-ink: #161c1a; --p-inv-muted: #555a55;
+  --p-inv-accent: #161c1a; --p-inv-accent-ink: #e3e2da; --p-inv-action: #161c1a; --p-inv-action-ink: #e3e2da;
+  --font-display: "Instrument Sans", system-ui, sans-serif;
+  --font-text: "Instrument Sans", system-ui, sans-serif;
+  --font-mono: "DM Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 500;
+  --display-tracking: -0.028em;
+  --display-tracking-xl: -0.036em;
+  --display-stretch: 96%;
+  --ly-scale: 1.04;
+}
+.hero--centred .hero__lead { color: var(--ink); }
+.hero__window > img.ly-piece { height: auto; border-radius: 12px; }
+/* The whole GIF, never cut by the window: as tall as the window allows, width from its ratio. */
+.hero--centred .hero__window > img.ly-piece { top: var(--s-5); bottom: var(--s-5); height: calc(100% - 2 * var(--s-5)); width: auto; max-width: calc(100% - 2 * var(--s-4)); object-fit: contain; }
+/* On a wide screen the window grows so the GIF reads at about half its size, not a thumbnail. */
+@media (min-width: 1024px) { .hero--centred .hero__window { min-height: clamp(340px, 58svh, 600px); } }
+.close__word { font-size: clamp(28px, 6.2vw, 88px); line-height: 1; overflow: visible; }
+#bridge .frame { --ratio: 36%; }
+#counts .t-stat { font-size: clamp(64px, 8vw, 136px); line-height: 1; }
+#counts .grid { row-gap: 72px; margin-top: var(--s-6); }
+@media (min-width: 640px) and (max-width: 1023px) {
+  #bridge .frame { --ratio: 72%; }
+  #security .viz { height: 420px; }
+}
+.hero__window button.ui-pause:focus-visible {
+  outline: 3px solid #161c1a;
+  outline-offset: 3px;
+  background: #e3e2da;
+  color: #161c1a;
+}
+.viz { width: 100%; height: 420px; display: block; }
+.cmd {
+  margin: 0;
+  padding: var(--s-5);
+  background: var(--surface);
+  border-radius: var(--r-md);
+  font: 400 16px/1.6 var(--font-mono);
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow: visible;
+}
+.guard { display: grid; gap: var(--s-2); padding-top: var(--s-4); border-top: 1px solid var(--line); }
+.guard b { font-weight: 500; }
+.btn--secondary { box-shadow: inset 0 0 0 1.5px var(--ink); }
+.ui-pause:focus-visible { outline: 3px solid #161c1a; outline-offset: 3px; box-shadow: 0 0 0 6px #e3e2da; }
+@media (max-width: 639px) {
+  #bridge .frame { --ratio: 95%; }
+  #bridge .dg-cap { display: none; }
+  #counts .t-stat { font-size: 28px; }
+  #counts .grid { row-gap: 28px; }
+  #counts .span-6 { padding-bottom: 8px; }
+  #install .viz, #security .viz { height: 168px; }
+  #copy-cmd { width: 100%; }
+}
+</style>
+<script>document.documentElement.classList.add('m-enter');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700)</script>
+<script src="assets/backgrounds/backgrounds.js"></script>
+<script>document.documentElement.classList.add('mo-js');setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<link rel="modulepreload" href="assets/moments/moments.js">
+<link rel="modulepreload" href="assets/moments/lib.js">
+<link rel="modulepreload" href="assets/moments/counter-rolls/moment.js">
+</head>
+<body>
+<!-- type: software
+     deal: palette green-black-bone (a local tool already lives on a near-black ground; the muted green is a check that passed). pairing instrument. hero centred. nav nav-centre. footer footer-statement. close close-word. rhythm dark-band (security is the inverse band). buttons pill. mark wordmark. radius sharp. lit ground sand. CSS grounds: none (the pick returned flat). effect silk-folds in the hero frame. moment counter-rolls on #counts, with #bridge between it and the hero.
+     voice: technical-dry. -->
+
+<header class="nav nav--centre">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="#top">tauri-plugin-ui-sdk</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item">
+        <a class="nav__link" href="#bridge">The bridge <svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+        <div class="nav__menu">
+          <div class="wrap grid">
+            <div class="menu-col span-4">
+              <p class="t-label">On this page</p>
+              <a href="#bridge">The bridge</a>
+              <a href="#counts">Bridge counts</a>
+              <a href="#security">Security</a>
+              <a href="#install">Bridge installer</a>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="nav__item"><a class="nav__link" href="#counts">Bridge counts</a></div>
+      <div class="nav__item"><a class="nav__link" href="#security">Security</a></div>
+      <div class="nav__item"><a class="nav__link" href="#install">Bridge installer</a></div>
+    </nav>
+    <div class="nav__actions">
+      <a class="btn btn--primary" href="#install">Get the installer</a>
+    </div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero hero--centred" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text">
+      <div class="hero__c">
+        <p class="pill">Unofficial. Not affiliated with Vercel.</p>
+        <h1 id="hero-h">Agent bridge for Tauri apps</h1>
+        <p class="hero__lead">0.1.0, tested on Linux. The agent drives the app through its own components, with no screenshots.</p>
+        <div class="btn-row">
+          <a class="btn btn--primary" href="#install">Get the installer</a>
+          <a class="btn btn--secondary" href="#security">Read the security file</a>
+        </div>
+      </div>
+      <div class="hero__window" data-fx="silk-folds" data-fx-seed="4">
+        <img class="ly-piece" src="demo.gif" width="960" height="546" alt="An agent replays a recorded flow on the example app: it fills in two windows, asks the user through a native dialog before deleting, and the app logs every call with the API key redacted.">
+      </div>
+    </div></div>
+  </section>
+
+  <section class="section" id="bridge" style="--h: 1" aria-labelledby="bridge-h">
+    <div class="wrap">
+      <h2 id="bridge-h">The bridge</h2>
+      <p class="measure">ui-sdk-mcp carries the page's own tools over MCP, to one window or several. It can record a session and replay it as a UI test, and the app keeps a log of each call. The installer shows the diff and writes nothing until you answer yes.</p>
+      <div class="frame" aria-label="An MCP client talks to ui-sdk-mcp, which carries snapshot, query, act and changes to the page.">
+        <div class="dg" data-diagram>
+          <svg class="dg-fallback" viewBox="0 0 1200 280" role="img" aria-label="An MCP client talks to ui-sdk-mcp, which carries snapshot, query, act and changes to the page.">
+            <rect width="1200" height="280" fill="#1f2725"/>
+            <g fill="#161c1a" stroke="#9fc7b8">
+              <rect x="40" y="96" width="220" height="72" rx="8"/>
+              <rect x="420" y="96" width="240" height="72" rx="8"/>
+              <rect x="820" y="24" width="320" height="48" rx="8"/>
+              <rect x="820" y="84" width="320" height="48" rx="8"/>
+              <rect x="820" y="144" width="320" height="48" rx="8"/>
+              <rect x="820" y="204" width="320" height="48" rx="8"/>
+            </g>
+            <g fill="#e3e2da" font-family="ui-sans-serif, system-ui, sans-serif" font-size="22">
+              <text x="150" y="140" text-anchor="middle">Client</text>
+              <text x="540" y="140" text-anchor="middle">ui-sdk-mcp</text>
+              <text x="980" y="56" text-anchor="middle">snapshot</text>
+              <text x="980" y="116" text-anchor="middle">query</text>
+              <text x="980" y="176" text-anchor="middle">act</text>
+              <text x="980" y="236" text-anchor="middle">changes</text>
+            </g>
+          </svg>
+          <script type="application/json">
+          {
+            "layout": "lanes",
+            "alt": "An MCP client talks to ui-sdk-mcp, which carries snapshot, query, act and changes to the page.",
+            "input": { "label": "Client", "icon": "ui:bot", "sub": "stdio" },
+            "core": { "label": "ui-sdk-mcp", "icon": "ui:cpu" },
+            "lanes": [
+              { "label": "snapshot", "icon": "ui:layers", "sub": "What is on screen" },
+              { "label": "query", "icon": "ui:search", "sub": "Inside one part" },
+              { "label": "act", "icon": "ui:pen-line", "sub": "Steps by ref" },
+              { "label": "changes", "icon": "ui:zap", "sub": "Since the last call" }
+            ]
+          }
+          </script>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="counts" style="--h: 1" data-moment="counter-rolls" aria-labelledby="counts-h">
+    <div class="wrap">
+      <h2 id="counts-h">Bridge counts</h2>
+      <p class="measure">Figures from the 0.1.0 release. Linux is the platform with a full end-to-end test.</p>
+      <div class="grid">
+        <div class="span-6"><p class="t-stat">3</p><p>frameworks tested end to end on Linux: Vue, React and Svelte</p></div>
+        <div class="span-6"><p class="t-stat">200</p><p>entries kept in the app log of what the agent did</p></div>
+        <div class="span-6"><p class="t-stat">100</p><p>changes kept, so a later call can ask what moved</p></div>
+        <div class="span-6"><p class="t-stat">1</p><p>native dialog at a time, across the whole app</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section ground-inverse" id="security" style="--h: 1" aria-labelledby="security-h">
+    <div class="wrap">
+      <h2 id="security-h">Security</h2>
+      <div class="grid">
+        <div class="span-6">
+          <p style="margin-bottom: var(--s-5)"><a class="link" href="https://github.com/ddmr2811/tauri-plugin-ui-sdk/blob/main/SECURITY.md">Read the limits</a></p>
+          <div class="guard">
+            <p><b>Off by default.</b> It listens only with the agent feature and UI_SDK_AGENT=1, on 127.0.0.1, with HMAC and a new token each launch.</p>
+          </div>
+          <div class="guard">
+            <p><b>A person confirms.</b> An irreversible step opens a native dialog. The agent does not answer it.</p>
+          </div>
+          <div class="guard">
+            <p><b>Text is data.</b> What the app shows reaches the agent as data, and private fields come back redacted.</p>
+          </div>
+        </div>
+        <div class="span-6">
+          <svg class="viz" viewBox="0 0 560 420" role="img" aria-label="Three guards: the bridge is off unless UI_SDK_AGENT is 1, a person confirms in a native dialog, and private fields come back redacted.">
+            <rect width="560" height="420" fill="#161c1a"/>
+            <rect x="24" y="24" width="512" height="112" rx="8" fill="#1f2725"/>
+            <text x="48" y="72" fill="#9fc7b8" font-family="ui-sans-serif, system-ui, sans-serif" font-size="22">Off by default</text>
+            <text x="48" y="106" fill="#e3e2da" font-family="ui-monospace, monospace" font-size="20">UI_SDK_AGENT=1</text>
+            <rect x="24" y="152" width="512" height="112" rx="8" fill="#9fc7b8"/>
+            <text x="48" y="200" fill="#161c1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="22">A person confirms</text>
+            <text x="48" y="234" fill="#161c1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="18">Native dialog. The agent cannot click it.</text>
+            <rect x="24" y="280" width="512" height="112" rx="8" fill="#e3e2da"/>
+            <text x="48" y="328" fill="#161c1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="22">Text is data</text>
+            <text x="48" y="362" fill="#161c1a" font-family="ui-monospace, monospace" font-size="20">[redacted]</text>
+          </svg>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="install" style="--h: 1" aria-labelledby="install-h">
+    <div class="wrap">
+      <h2 id="install-h">Bridge installer</h2>
+      <p class="measure">Install the server, then point it at the app. Or give the agent the skill. Tested on Linux. On macOS, confirm always rejects.</p>
+      <div class="grid">
+        <div class="span-6">
+          <pre class="cmd" id="cmds"><code>cargo install ui-sdk-mcp
+ui-sdk-mcp install path/to/your-app
+npx skills add ddmr2811/tauri-plugin-ui-sdk</code></pre>
+          <p style="margin-top: var(--s-4)"><button class="btn btn--secondary" type="button" id="copy-cmd">Copy the commands</button></p>
+        </div>
+        <div class="span-6">
+          <svg class="viz" viewBox="0 0 560 420" role="img" aria-label="Three commands: cargo install ui-sdk-mcp, then ui-sdk-mcp install on the app, or npx skills add for the agent.">
+            <rect width="560" height="420" fill="#1f2725"/>
+            <rect x="24" y="28" width="512" height="100" rx="8" fill="#161c1a"/>
+            <text x="48" y="86" fill="#9fc7b8" font-family="ui-monospace, monospace" font-size="20">cargo install ui-sdk-mcp</text>
+            <rect x="24" y="152" width="512" height="100" rx="8" fill="#161c1a"/>
+            <text x="48" y="198" fill="#e3e2da" font-family="ui-monospace, monospace" font-size="18">ui-sdk-mcp install</text>
+            <text x="48" y="226" fill="#8e948d" font-family="ui-monospace, monospace" font-size="16">path/to/your-app</text>
+            <rect x="24" y="276" width="512" height="112" rx="8" fill="#9fc7b8"/>
+            <text x="48" y="328" fill="#161c1a" font-family="ui-sans-serif, system-ui, sans-serif" font-size="20">Or the skill</text>
+            <text x="48" y="360" fill="#161c1a" font-family="ui-monospace, monospace" font-size="16">npx skills add ddmr2811/tauri-plugin-ui-sdk</text>
+          </svg>
+        </div>
+      </div>
+      <div class="grid" style="margin-top: var(--s-6)">
+        <div class="span-4"><a class="link" href="https://github.com/ddmr2811/tauri-plugin-ui-sdk">Repository</a></div>
+        <div class="span-4"><a class="link" href="https://github.com/ddmr2811/tauri-plugin-ui-sdk/blob/main/README.md">Readme</a></div>
+        <div class="span-4"><a class="link" href="https://crates.io/crates/tauri-plugin-ui-sdk">Plugin crate</a></div>
+        <div class="span-4"><a class="link" href="https://crates.io/crates/ui-sdk-mcp">Server crate</a></div>
+        <div class="span-4"><a class="link" href="https://www.npmjs.com/package/tauri-plugin-ui-sdk-api">npm package</a></div>
+        <div class="span-4"><a class="link" href="https://docs.rs/tauri-plugin-ui-sdk">Rust docs</a></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="footer closing footer--statement" id="contact" aria-labelledby="close-h">
+  <div class="wrap">
+    <div class="closing__cta close--word">
+      <div class="section-head--split">
+        <div>
+          <h2 id="close-h">Get the installer</h2>
+          <p class="t-lead">cargo install ui-sdk-mcp, then point it at the app.</p>
+        </div>
+        <a class="btn btn--primary" href="#install">Get the installer</a>
+      </div>
+      <p class="close__word" aria-hidden="true">tauri-plugin-ui-sdk</p>
+    </div>
+    <div class="closing__links">
+      <div class="grid">
+        <div class="span-6">
+          <a class="nav__logo" href="#top">tauri-plugin-ui-sdk</a>
+          <p class="footer__lede">An unofficial bridge. A local agent drives the app through its own components.</p>
+        </div>
+        <div class="span-2 footer__col"><h3>The bridge</h3><ul><li><a href="#bridge">The bridge</a></li><li><a href="#counts">Bridge counts</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Security</h3><ul><li><a href="#security">Security</a></li><li><a href="https://github.com/ddmr2811/tauri-plugin-ui-sdk/blob/main/SECURITY.md">Limits</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Bridge installer</h3><ul><li><a href="https://crates.io/crates/ui-sdk-mcp">Server crate</a></li><li><a href="https://github.com/ddmr2811/tauri-plugin-ui-sdk">Repository</a></li></ul></div>
+      </div>
+      <div class="footer__legal">
+        <span>tauri-plugin-ui-sdk · 2026 · Apache-2.0 · <a href="https://github.com/ddmr2811">ddmr2811</a></span>
+        <span>Unofficial. Not affiliated with, endorsed by, or sponsored by Vercel.</span>
+        <div class="socials"></div>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<nav class="actionbar" aria-label="Quick actions">
+  <a class="btn btn--primary" href="#install">Get the installer</a>
+</nav>
+
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="assets/layout/layout.js"></script>
+<script type="module" src="assets/diagrams/mount.js"></script>
+<script>
+document.getElementById('copy-cmd').addEventListener('click', function () {
+  var text = document.getElementById('cmds').innerText;
+  var btn = this;
+  function done() { btn.textContent = 'Copied the commands'; }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done, function () { btn.textContent = 'Select the commands'; });
+  } else {
+    btn.textContent = 'Select the commands';
+  }
+});
+</script>
+</body>
+</html>

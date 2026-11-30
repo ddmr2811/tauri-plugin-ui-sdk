@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "intruder",
+  "description": "Window outside the plugin's list: it has the capability (log included), and still its hello and its log reads are refused (E2E).",
+  "windows": ["intruder"],
+  "permissions": ["core:default", "ui-sdk:default", "ui-sdk:allow-log"]
+}

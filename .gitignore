@@ -1,0 +1,11 @@
+/target/
+**/*.rs.bk
+.idea/
+.vscode/
+.DS_Store
+*.swp
+node_modules/
+/guest-js/dist/
+/examples/tauri-*/dist/
+/examples/tauri-vue/src-tauri/gen/
+/examples/tauri-vue/e2e/answer-dialog/target/

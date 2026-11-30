@@ -1,0 +1,42 @@
+@layer ui-sdk;
+
+body {
+  margin: 0;
+  font-family: system-ui, sans-serif;
+}
+
+main {
+  max-width: 32rem;
+  margin: 2rem auto;
+  padding: 0 1rem;
+  display: grid;
+  gap: 1.25rem;
+}
+
+.row {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.row li {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.agent-log {
+  max-width: 32rem;
+  margin: 0 auto 2rem;
+  padding: 0 1rem;
+  font-size: 0.8125rem;
+}
+
+.agent-log ol {
+  margin: 0;
+  padding-left: 1.5rem;
+  display: grid;
+  gap: 0.25rem;
+  font-family: ui-monospace, monospace;
+  overflow-wrap: anywhere;
+}

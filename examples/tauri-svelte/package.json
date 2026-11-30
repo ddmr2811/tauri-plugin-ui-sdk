@@ -1,0 +1,22 @@
+{
+  "name": "ui-sdk-tauri-svelte-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "npm --prefix ../../guest-js run build && svelte-check && vite build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0",
+    "@ui-sdk/core": "0.1.0-beta.20",
+    "@ui-sdk/svelte": "0.1.0-beta.20",
+    "svelte": "5.59.2",
+    "tauri-plugin-ui-sdk-api": "file:../../guest-js"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.2",
+    "svelte-check": "4.7.8",
+    "typescript": "^5",
+    "vite": "8.3.8"
+  }
+}

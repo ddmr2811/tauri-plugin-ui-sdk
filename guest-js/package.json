@@ -1,0 +1,47 @@
+{
+  "name": "tauri-plugin-ui-sdk-api",
+  "version": "0.1.0",
+  "description": "Unofficial page-side API of tauri-plugin-ui-sdk: connects UI SDK's createAgent to a Tauri app so a local MCP agent can drive it. Not affiliated with Vercel.",
+  "license": "Apache-2.0",
+  "author": "ddmr2811",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ddmr2811/tauri-plugin-ui-sdk.git",
+    "directory": "guest-js"
+  },
+  "homepage": "https://github.com/ddmr2811/tauri-plugin-ui-sdk#readme",
+  "bugs": {
+    "url": "https://github.com/ddmr2811/tauri-plugin-ui-sdk/issues"
+  },
+  "keywords": [
+    "tauri",
+    "tauri-plugin",
+    "ui-sdk",
+    "mcp",
+    "agent"
+  ],
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "check": "tsc --noEmit",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2"
+  },
+  "devDependencies": {
+    "typescript": "^5"
+  }
+}

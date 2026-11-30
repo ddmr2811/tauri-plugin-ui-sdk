@@ -1,0 +1,11 @@
+"$schema" = "schemas/schema.json"
+
+[[permission]]
+identifier = "allow-confirm"
+description = "Allows `confirm`, the native dialog with which `allow` asks the person, and `dismiss`, which closes it when the call aborts."
+commands.allow = ["confirm", "dismiss"]
+
+[[permission]]
+identifier = "deny-confirm"
+description = "Denies `confirm` and `dismiss`."
+commands.deny = ["confirm", "dismiss"]

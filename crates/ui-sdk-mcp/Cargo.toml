@@ -1,0 +1,18 @@
+[package]
+name = "ui-sdk-mcp"
+description = "Unofficial stdio MCP server for tauri-plugin-ui-sdk: lets a local agent (Claude Code, Codex...) drive a Tauri app built with UI SDK. Not affiliated with Vercel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+keywords = ["mcp", "tauri", "agent", "ui-sdk", "testing"]
+categories = ["command-line-utilities", "development-tools::testing"]
+
+[dependencies]
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt", "net", "io-util", "io-std", "sync", "time"] }
+tauri-plugin-ui-sdk-core = { version = "=0.1.0", path = "../tauri-plugin-ui-sdk-core" }

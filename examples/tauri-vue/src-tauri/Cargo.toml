@@ -1,0 +1,16 @@
+[package]
+name = "ui-sdk-tauri-vue-example"
+description = "Example app: Tauri 2 + Vue 3.5 + UI SDK connected through tauri-plugin-ui-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+tauri = "2.13"
+tauri-plugin-ui-sdk = { path = "../../../crates/tauri-plugin-ui-sdk", features = ["agent"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time"] }
+
+[build-dependencies]
+tauri-build = "2.8"

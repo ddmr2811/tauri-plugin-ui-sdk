@@ -1,0 +1,11 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "examples/tauri-vue/src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["ddmr2811"]
+repository = "https://github.com/ddmr2811/tauri-plugin-ui-sdk"
+rust-version = "1.92"

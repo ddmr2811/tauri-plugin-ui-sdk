@@ -1,0 +1,5 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = "Allows the page's handshake and replies. They only do something with the `agent` feature and from the webviews in the plugin's list (by default, `main`). Does not include `allow-confirm` (the native `confirm` dialog) or `allow-log`: grant those separately."
+permissions = ["allow-hello", "allow-respond"]
