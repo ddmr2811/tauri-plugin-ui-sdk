@@ -1,6 +1,15 @@
 # tauri-plugin-ui-sdk
 
+<p align="center">
+  <img src="site/media/before-after.gif" width="100%" alt="Before, a reenactment: an agent takes a screenshot before each step and clicks by coordinates on the example app; it misses the region once, needs 9 screenshots, and deletes the project without anyone being asked. After, a real run: the same task in 4 MCP calls by label, and deleting opens a native dialog where a person allows it.">
+</p>
+
 Let a local AI agent (Claude Code, Codex, any MCP client) drive your [Tauri 2](https://tauri.app) app built with [UI SDK](https://github.com/vercel-labs/ui), through the app's own components instead of screenshots.
+
+[![tauri-plugin-ui-sdk on crates.io](https://img.shields.io/crates/v/tauri-plugin-ui-sdk?label=tauri-plugin-ui-sdk)](https://crates.io/crates/tauri-plugin-ui-sdk)
+[![ui-sdk-mcp on crates.io](https://img.shields.io/crates/v/ui-sdk-mcp?label=ui-sdk-mcp)](https://crates.io/crates/ui-sdk-mcp)
+[![tauri-plugin-ui-sdk-api on npm](https://img.shields.io/npm/v/tauri-plugin-ui-sdk-api?label=tauri-plugin-ui-sdk-api)](https://www.npmjs.com/package/tauri-plugin-ui-sdk-api)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 > [!IMPORTANT]
 > **Unofficial.** This is a community project. It is not affiliated with, endorsed by, or sponsored by Vercel or Vercel Labs. UI SDK is a Vercel Labs project; this repository contains none of its code.
@@ -12,11 +21,68 @@ ui-sdk-mcp install path/to/your-app   # shows the diff and asks before writing
 
 Or let your agent do it: `npx skills add ddmr2811/tauri-plugin-ui-sdk` installs a skill that teaches it to set up the bridge, use the tools and record UI tests.
 
-![An agent replays a recorded flow on the example app: it fills in two windows, asks the user through a native dialog before deleting, and the app logs every call with the API key redacted.](site/demo.gif)
-
 The agent gets the four tools of UI SDK's `createAgent`, with UI SDK's own schema: `snapshot`, `query` and `act`, plus `changes`, which tells it what changed since its last call. The bridge reimplements nothing from UI SDK: it carries the calls to the WebView and brings the replies back. It can also record an agent's session and replay it as a UI test (`--record` and `replay`), and keeps a log of what the agent did for the app to show.
 
 > **Status: 0.1.0, early.** Tested on Linux. UI SDK itself is in beta. Read [Security and limits](#security-and-limits) before you ship anything with it.
+
+## Before and after
+
+The same task on the example app: name the project "Atlas", pick the region "US East (Virginia)", open the Notifications tab, turn on "Weekly digest" and press "Delete project".
+
+| | Before: screenshots and clicks by coordinates (reenactment) | After: tauri-plugin-ui-sdk (real run) |
+|---|---|---|
+| What the agent reads | 9 screenshots | 1 `snapshot` and 3 `act` replies, in JSON |
+| Tokens read from the app | **24,885** (9 × 2,765, assuming a full 1920 × 1080 screen) | **1,104** (558 + 169 + 262 + 115) |
+| Actions | 8 clicks and 1 typed text, 1 of the clicks on the wrong item (scripted) | 4 MCP calls carrying 5 steps by label, none on the wrong item |
+| Time | Not measured (the waits are a script) | **2.1 s** for the 4 calls, 1.9 s of it in the call that waits for the person (scripted to answer after 1.5 s) |
+| "Delete project" | The click looks like the user's own: the project is deleted and nobody is asked | A native dialog outside the page; a person allows it |
+
+<details>
+<summary><b>How these numbers were measured</b></summary>
+
+- **The "before" is a reenactment, not a recording of a real agent.** The clicks and the typing are real (`xdotool` on the example app, started without the bridge), at the coordinates where each control is on screen. The screenshots, the waits and the missed click (it lands on "Europe (Ireland)") follow a script, so its 9 screenshots are the script's count: one before each of the 8 clicks and one at the end to check. The video plays it at 1.5×.
+- **Tokens of a screenshot:** Claude's vision formula, width × height / 750, assuming the agent captures a full 1920 × 1080 screen: 2,765. For comparison, `count_tokens` with `claude-opus-5-5` gives 2,694 for a 1920 × 1080 PNG. The demo's screen is only the 640 × 720 window: screenshots of just that would be 614 tokens each, 5,526 for the 9, still 5 times the "after".
+- **What is not counted, on either side:** the tool definitions the agent loads, the calls and replies the model writes, and the earlier screenshots or replies a real agent re-reads on each turn. Only what the app sends back is counted.
+- **The "after" is a real run.** [`examples/tauri-vue/e2e/demo.mjs`](examples/tauri-vue/e2e/demo.mjs) is the agent: it speaks MCP over stdio with `ui-sdk-mcp` and prints each call, its reply and how long it took. The E2E helper `answer-dialog` plays the person and presses "Allow" 1.5 s after the dialog opens ("Allow" is disabled for the first second). The video adds 2.2 s pauses between calls so it can be watched.
+- **Tokens of the replies:** `count_tokens` with `claude-opus-5-5` on the text of each reply, minus the count of the same message without it.
+- **Time:** the median of 3 runs without pauses, on Linux under Xvfb: 19 ms (`snapshot`), 190 ms and 63 ms (the two `act`s that edit) and 1,865 ms (the `act` that deletes, waiting for the person). Your numbers will differ with the machine and the app.
+- To run it again: start the example app with `UI_SDK_AGENT=1`, then `node examples/tauri-vue/e2e/demo.mjs <ui-sdk-mcp> <answer-dialog>` (Linux, X11).
+
+</details>
+
+## How it works
+
+<p align="center">
+  <img src="site/media/how-it-works.svg" width="100%" alt="The AI agent talks MCP over stdio to ui-sdk-mcp. ui-sdk-mcp connects over TCP on 127.0.0.1, with mutual HMAC authentication, to the Tauri plugin. The plugin passes each call over a Channel to the page in the WebView, where connect(agent) hands it to UI SDK. A step marked data-agent-confirm calls confirm(), and a native dialog asks a person.">
+</p>
+
+```
+MCP client ──stdio──> ui-sdk-mcp ──TCP 127.0.0.1──> tauri-plugin-ui-sdk ──Channel──> page JS ──> agent (createAgent)
+                      (mutual HMAC authentication with a per-launch token; the token never travels)
+```
+
+| Package | What it does |
+|---|---|
+| [`tauri-plugin-ui-sdk`](crates/tauri-plugin-ui-sdk) (crates.io) | Tauri 2 plugin. With the `agent` feature and `UI_SDK_AGENT=1`, listens on `127.0.0.1` and forwards each call to the page of an allowed WebView (by default only `main`; see [Several windows](#several-windows)). |
+| [`tauri-plugin-ui-sdk-api`](guest-js) (npm) | `connect(agent)` connects UI SDK's `agent` to the plugin and sends `agent.tools` in the hello, plus `changes` if the agent has `subscribe`. `confirm(text, options)` asks the user with a native dialog. |
+| [`ui-sdk-mcp`](crates/ui-sdk-mcp) (crates.io) | MCP server over stdio. Finds the app, authenticates and publishes its tools. Also `install`, `--record` and `replay`. |
+| [`tauri-plugin-ui-sdk-core`](crates/tauri-plugin-ui-sdk-core) (crates.io) | The logic without Tauri: pending calls, transport, discovery and the log rules. |
+
+The repository also has an example app (`examples/tauri-vue`, with the same screen in `examples/tauri-react` and `examples/tauri-svelte`) and its end-to-end test.
+
+## Screenshots
+
+**The confirmation.** An irreversible step opens a native dialog. "Deny" is the default and "Allow" takes a click (see [Confirm what cannot be undone](#confirm-what-cannot-be-undone)).
+
+<img src="site/media/confirm-dialog.png" width="480" alt="The example app with a native dialog in front: Deletes the project. An AI agent asks in the main window to press on Delete project. Choose Allow only if you asked the agent to do this. Buttons Deny and Allow.">
+
+**The app's log of what the agent did,** with private arguments redacted and the person's answer (see [The app's log](#the-apps-log-of-what-the-agent-did)).
+
+<img src="site/media/app-log.png" width="480" alt="The example app's panel What the agent did: five entries, snapshot and act in the main and overlay windows, the region argument shown as redacted, and the last act, pressing Delete project, ending with person: allowed.">
+
+**Two windows,** each with its own components; the agent picks one with `window` (see [Several windows](#several-windows)).
+
+<img src="site/media/two-windows.png" alt="Two windows of the example app side by side: in main the project Atlas, region US East (Virginia), deleted; in overlay the project Overlay, still active. Both show the same log.">
 
 ## Platforms
 
@@ -41,22 +107,6 @@ UI SDK is in beta and changes often. Tested with `0.1.0-beta.20` (Vue 3.5, React
 - The bridge does not copy UI SDK's schema: the page sends `agent.tools` when it connects, and the agent sees exactly that. New tools or arguments in a UI SDK release pass through unchanged, as long as they keep the names `snapshot`, `query` and `act`.
 - **Recorded flows store UI SDK's replies as the expected result.** After upgrading UI SDK, replay your flows; if a reply changed shape, record them again.
 - `changes` needs `agent.subscribe` (UI SDK beta.18 or newer).
-
-## How it works
-
-```
-MCP client ──stdio──> ui-sdk-mcp ──TCP 127.0.0.1──> tauri-plugin-ui-sdk ──Channel──> page JS ──> agent (createAgent)
-                      (mutual HMAC authentication with a per-launch token; the token never travels)
-```
-
-| Package | What it does |
-|---|---|
-| [`tauri-plugin-ui-sdk`](crates/tauri-plugin-ui-sdk) (crates.io) | Tauri 2 plugin. With the `agent` feature and `UI_SDK_AGENT=1`, listens on `127.0.0.1` and forwards each call to the page of an allowed WebView (by default only `main`; see [Several windows](#several-windows)). |
-| [`tauri-plugin-ui-sdk-api`](guest-js) (npm) | `connect(agent)` connects UI SDK's `agent` to the plugin and sends `agent.tools` in the hello, plus `changes` if the agent has `subscribe`. `confirm(text, options)` asks the user with a native dialog. |
-| [`ui-sdk-mcp`](crates/ui-sdk-mcp) (crates.io) | MCP server over stdio. Finds the app, authenticates and publishes its tools. Also `install`, `--record` and `replay`. |
-| [`tauri-plugin-ui-sdk-core`](crates/tauri-plugin-ui-sdk-core) (crates.io) | The logic without Tauri: pending calls, transport, discovery and the log rules. |
-
-The repository also has an example app (`examples/tauri-vue`, with the same screen in `examples/tauri-react` and `examples/tauri-svelte`) and its end-to-end test.
 
 ## Quickstart
 

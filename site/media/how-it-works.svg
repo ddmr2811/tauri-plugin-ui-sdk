@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 600" width="1000" height="600" role="img" aria-labelledby="t d">
+  <title id="t">How tauri-plugin-ui-sdk works</title>
+  <desc id="d">The AI agent talks MCP over stdio to ui-sdk-mcp. ui-sdk-mcp connects over local TCP on 127.0.0.1, with mutual HMAC authentication, to tauri-plugin-ui-sdk inside the Tauri app. The plugin passes each call over a Channel to the page in the WebView, where connect(agent) hands it to UI SDK's createAgent: snapshot, query, act and changes. A step marked data-agent-confirm calls confirm(), and the plugin opens a native dialog where a person allows or denies it. Replies travel back the same way.</desc>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
+      <path d="M1 1L9 5L1 9" fill="none" stroke="#9fc7b8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <filter id="s" x="-10%" y="-10%" width="120%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity=".45"/>
+    </filter>
+  </defs>
+  <style>
+    .t { font: 600 25px ui-sans-serif, -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #ecebe4; letter-spacing: -.01em; }
+    .m { font: 400 17px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #8e948d; }
+    .e { font: 500 17px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; fill: #9fc7b8; }
+    .n { fill: #1b2220; stroke: #2b3431; stroke-width: 1.5; }
+    .k { fill: #1b2220; stroke: #9fc7b8; stroke-width: 1.5; }
+    .l { fill: none; stroke: #9fc7b8; stroke-width: 2; }
+  </style>
+  <rect width="1000" height="600" rx="22" fill="#111513"/>
+  <rect x="36" y="30" width="178" height="34" rx="17" fill="none" stroke="#2b3431" stroke-width="1.5"/>
+  <rect x="52" y="42" width="10" height="10" rx="2" fill="#9fc7b8"/>
+  <text x="72" y="53" class="e" style="fill:#ecebe4;font-size:15px;letter-spacing:.06em">HOW IT WORKS</text>
+  <text x="964" y="53" class="m" text-anchor="end" style="font-size:15px">one machine · loopback only</text>
+
+  <!-- Fila 1: agente → ui-sdk-mcp → plugin; fila 2, de derecha a izquierda: página → UI SDK → diálogo -->
+  <g filter="url(#s)">
+    <rect class="n" x="36" y="110" width="236" height="112" rx="14"/>
+    <rect class="n" x="384" y="110" width="236" height="112" rx="14"/>
+    <rect class="n" x="732" y="110" width="236" height="112" rx="14"/>
+    <rect class="n" x="732" y="364" width="236" height="112" rx="14"/>
+    <rect class="n" x="384" y="364" width="236" height="112" rx="14"/>
+    <rect class="k" x="36" y="364" width="236" height="112" rx="14"/>
+  </g>
+  <text x="58" y="160" class="t">AI agent</text>
+  <text x="58" y="192" class="m">Claude Code, Codex…</text>
+  <text x="406" y="160" class="t">ui-sdk-mcp</text>
+  <text x="406" y="192" class="m">MCP server</text>
+  <text x="754" y="160" class="t">Tauri plugin</text>
+  <text x="754" y="192" class="m">tauri-plugin-ui-sdk</text>
+
+  <path class="l" d="M276 166H380" marker-end="url(#a)"/>
+  <text x="328" y="152" class="e" text-anchor="middle">MCP</text>
+  <text x="328" y="194" class="m" text-anchor="middle">stdio</text>
+  <path class="l" d="M624 166H728" marker-end="url(#a)"/>
+  <text x="676" y="152" class="e" text-anchor="middle">TCP</text>
+  <text x="676" y="194" class="m" text-anchor="middle">127.0.0.1</text>
+  <text x="676" y="216" class="m" text-anchor="middle">HMAC</text>
+
+  <path class="l" d="M850 224V360" marker-end="url(#a)"/>
+  <text x="866" y="298" class="e">Channel</text>
+  <text x="754" y="414" class="t">Page (WebView)</text>
+  <text x="754" y="446" class="m">connect(agent)</text>
+  <path class="l" d="M728 420H624" marker-end="url(#a)"/>
+  <text x="406" y="414" class="t">UI SDK</text>
+  <text x="406" y="446" class="m">snapshot · act</text>
+  <path class="l" d="M380 420H276" marker-end="url(#a)" stroke-dasharray="6 6"/>
+  <text x="328" y="406" class="e" text-anchor="middle">confirm()</text>
+  <text x="58" y="414" class="t">Native dialog</text>
+  <text x="58" y="446" class="m">a person allows it</text>
+
+  <text x="36" y="530" class="m" style="fill:#ecebe4">Replies travel back the same way. Mutual HMAC: the token never travels.</text>
+  <text x="36" y="560" class="m">Off unless built with the agent feature and started with UI_SDK_AGENT=1.</text>
+</svg>

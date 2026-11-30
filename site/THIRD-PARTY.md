@@ -7,7 +7,7 @@ The landing page in this folder bundles files from other projects, under their o
 - `fonts/instrument-sans-var-latin.woff2`: [Instrument Sans](https://github.com/Instrument/instrument-sans), SIL Open Font License 1.1, below.
 - `fonts/dm-mono-*.woff2`: [DM Mono](https://github.com/googlefonts/dm-mono), SIL Open Font License 1.1, below.
 
-The rest of the repository, including `index.html` and `demo.gif`, is under the project's Apache-2.0 licence.
+The rest of the repository, including `index.html` and `media/`, is under the project's Apache-2.0 licence.
 
 ## taste-skill (MIT License)
 
