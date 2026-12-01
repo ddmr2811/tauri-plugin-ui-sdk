@@ -36,6 +36,13 @@ XVFB=$!
 sleep 1
 fail=0
 
+# The plugin and example only build where WebKitGTK is: their tests run here, not in check.sh.
+echo "== the plugin and selftest tests (log in /tmp/live-plugin-tests.log)"
+{
+  cargo test -p tauri-plugin-ui-sdk --features agent --lib &&
+    cargo test -p ui-sdk-tauri-vue-example --bin ui-sdk-tauri-vue-example
+} >/tmp/live-plugin-tests.log 2>&1 || { tail -20 /tmp/live-plugin-tests.log; fail=1; }
+
 echo "== b) nobody answers in 5 s: the dialog closes on its own; on the next one, the user says No"
 { "$ANSWER" gone && "$ANSWER" no 1; } >/tmp/live-selftest-user.txt 2>&1 &
 PERSON=$!

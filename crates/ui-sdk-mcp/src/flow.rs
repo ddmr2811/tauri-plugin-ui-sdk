@@ -19,7 +19,10 @@ use std::{
 };
 
 use serde_json::{Map, Value, json};
-use tauri_plugin_ui_sdk_core::record::{self, public_args, touched_secret};
+use tauri_plugin_ui_sdk_core::{
+    lock,
+    record::{self, public_args, touched_secret},
+};
 
 /// What the expected result accepts as any value (an object, so it does not clash with data).
 pub fn any() -> Value {
@@ -28,10 +31,8 @@ pub fn any() -> Value {
 
 #[derive(Default)]
 struct State {
-    /// `(window, ref)` → label and options, from what the agent last read.
-    known: HashMap<(String, String), (String, Vec<Value>)>,
-    /// `(window, label)` → how many components carry it.
-    labels: HashMap<(String, String), usize>,
+    /// `(window, ref)` → label, row and options, from what the agent last read.
+    known: HashMap<(String, String), (String, String, Vec<Value>)>,
     /// Recorded secrets: each one has its own name (`label#n`), even if they share a label.
     secrets: usize,
     /// `(window, ref)` of what the agent read with the value `"[redacted]"`: private.
@@ -85,7 +86,7 @@ impl Recorder {
 
     /// A cancelled call: the step cannot be replayed and the replay says so.
     pub fn cancelled(&self, tool: &str, input: &Value) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = lock(&self.state);
         let window = input["window"].as_str().unwrap_or_default().to_owned();
         if let Some((input, _)) = rewrite(&mut state, &window, tool, input, None) {
             let step = json!({ "tool": tool, "input": input, "expect": { "$cancelled": true } });
@@ -106,7 +107,7 @@ impl Recorder {
 
     /// Records a call and rewrites the whole file, so that a cut session is not lost.
     pub fn add(&self, tool: &str, input: &Value, reply: &Result<Value, String>) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = lock(&self.state);
         let window = input["window"].as_str().unwrap_or_default().to_owned();
         let Some((input, hidden)) = rewrite(&mut state, &window, tool, input, reply.as_ref().ok())
         else {
@@ -120,6 +121,13 @@ impl Recorder {
                 let mut v = normalize(v);
                 if hidden && v["error"].get("message").is_some() {
                     v["error"]["message"] = any();
+                }
+                // What UI SDK says a step did names the option pressed, also a private one.
+                let steps = v.get_mut("steps").and_then(Value::as_array_mut);
+                for step in steps.into_iter().flatten() {
+                    if hidden && step.get("result").is_some() {
+                        step["result"] = any();
+                    }
                 }
                 v
             }
@@ -156,7 +164,6 @@ fn write(path: &Path, file: &Value) -> std::io::Result<()> {
 fn learn(state: &mut State, window: &str, fresh: bool, result: &Value) {
     if fresh {
         state.known.retain(|(w, _), _| w != window);
-        state.labels.retain(|(w, _), _| w != window);
         state.private.retain(|(w, _)| w != window);
     }
     for c in result.as_array().into_iter().flatten() {
@@ -168,43 +175,67 @@ fn learn(state: &mut State, window: &str, fresh: bool, result: &Value) {
                 state.private.remove(&key);
             }
         }
-        let (Some(r), Some(label)) = (c["ref"].as_str(), c["label"].as_str()) else {
+        // Also without a label: UI SDK finds it by its row.
+        let Some(r) = c["ref"].as_str() else {
             continue;
         };
-        let key = (window.to_owned(), r.to_owned());
-        if let Some((old, _)) = state.known.remove(&key)
-            && let Some(n) = state.labels.get_mut(&(window.to_owned(), old))
-        {
-            *n -= 1;
-        }
+        let label = c["label"].as_str().unwrap_or_default();
+        let row = c["row"].as_str().unwrap_or_default().to_owned();
         let items = c["items"].as_array().cloned().unwrap_or_default();
-        state.known.insert(key, (label.to_owned(), items));
-        *state
-            .labels
-            .entry((window.to_owned(), label.to_owned()))
-            .or_default() += 1;
+        let key = (window.to_owned(), r.to_owned());
+        state.known.insert(key, (label.to_owned(), row, items));
     }
 }
 
-/// The label of `r` if the agent read it and it names a single component of that window: UI SDK
-/// searches by words, so "Name" does not work if there is also "Project name".
+/// The label of `r` if the agent read it and UI SDK finds only `r` by it in that window: it
+/// searches the words of each label and row, so "Name" does not work if there is also "Project
+/// name" or a row "Name".
 fn label_of(state: &State, window: &str, r: &str) -> Option<(String, Vec<Value>)> {
-    let (label, items) = state.known.get(&(window.to_owned(), r.to_owned()))?;
-    let words = |s: &str| -> Vec<String> {
-        s.to_lowercase()
-            .split_whitespace()
-            .map(str::to_owned)
-            .collect()
-    };
+    let (label, _, items) = state.known.get(&(window.to_owned(), r.to_owned()))?;
     let mine = words(label);
-    let unique = state.labels.get(&(window.to_owned(), label.clone())) == Some(&1)
-        && !state.labels.iter().any(|((w, other), n)| {
-            w == window && *n > 0 && other != label && {
-                let theirs = words(other);
-                mine.iter().all(|m| theirs.contains(m))
-            }
-        });
-    unique.then(|| (label.clone(), items.clone()))
+    let found = state
+        .known
+        .iter()
+        .filter(|((w, _), (other, row, _))| w == window && finds(&mine, other, row));
+    (!mine.is_empty() && found.count() == 1).then(|| (label.clone(), items.clone()))
+}
+
+/// Whether UI SDK may find the component with `label` and `row` by a name with the words `name`.
+fn finds(name: &[Vec<char>], label: &str, row: &str) -> bool {
+    let theirs = words(&format!("{label} {row}"));
+    name.iter().all(|m| theirs.iter().any(|t| same(m, t)))
+}
+
+/// Whether `target`, a `ref` or a name, may be a component of `window` the agent read as private.
+fn private(state: &State, window: &str, target: &str) -> bool {
+    let name = words(target);
+    state.private.iter().any(|(w, r)| {
+        w == window
+            && (r == target
+                || state
+                    .known
+                    .get(&(w.clone(), r.clone()))
+                    .is_some_and(|(label, row, _)| finds(&name, label, row)))
+    })
+}
+
+/// The words of `s` as UI SDK's `wordsOf` splits them: anything but a letter or a digit separates
+/// them, and `ß` is `ss`.
+fn words(s: &str) -> Vec<Vec<char>> {
+    s.replace(['ß', 'ẞ'], "ss")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.chars().collect())
+        .collect()
+}
+
+/// Whether UI SDK may take two words as the same: it ignores case and folds accents by the
+/// user's language, so a character outside ASCII may stand for any.
+fn same(a: &[char], b: &[char]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.eq_ignore_ascii_case(y) || !x.is_ascii() || !y.is_ascii())
 }
 
 /// The input that is recorded and whether something was hidden. `None`: not recorded.
@@ -241,10 +272,7 @@ fn rewrite(
                 let mut item = Map::new();
                 let target = step["ref"].as_str().unwrap_or_default();
                 let known = label_of(&*state, window, target);
-                let press = step["action"] == "press"
-                    && !state
-                        .private
-                        .contains(&(window.to_owned(), target.to_owned()));
+                let press = step["action"] == "press" && !private(state, window, target);
                 let name = known.as_ref().map_or(target.to_owned(), |(l, _)| l.clone());
                 for (key, value) in step.as_object().into_iter().flatten() {
                     match key.as_str() {
@@ -265,8 +293,12 @@ fn rewrite(
                             });
                             // `press` names a button by its text: it is app text, not a value,
                             // unless the step touched something private (an option of a secret
-                            // group).
-                            let pressed = press && !touched_secret(result, i);
+                            // group) or did not run (UI SDK hides why if the control is private,
+                            // and an empty private control does not read as `"[redacted]"`).
+                            let ran = result
+                                .and_then(|r| r["steps"].as_array())
+                                .is_some_and(|done| done.iter().any(|s| s["step"] == i));
+                            let pressed = press && ran && !touched_secret(result, i);
                             if pressed || public_args(result, i, value, alias.as_ref()) {
                                 item.insert(key.clone(), value.clone());
                             } else {
@@ -456,6 +488,24 @@ mod tests {
     }
 
     #[test]
+    fn what_ui_sdk_says_it_pressed_on_a_private_option_is_not_recorded() {
+        let dir = std::env::temp_dir().join(format!("ui-sdk-pressed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("flow.json");
+        let rec = Recorder::new(path.clone()).unwrap();
+        let snap =
+            json!([{ "ref": "c4", "label": "Band", "component": "radio", "value": "[redacted]" }]);
+        rec.add("snapshot", &json!({}), &Ok(snap));
+        let input = json!({ "steps": [{ "ref": "c4", "action": "press", "args": ["Band B"] }] });
+        let result = json!({ "ok": true, "steps": [{ "step": 0, "ref": "c4",
+            "result": "Pressed \"Band B\".", "changes": [{ "key": "value", "value": "[redacted]" }] }] });
+        rec.add("act", &input, &Ok(result));
+        let file = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!file.contains("Band B"), "{file}");
+    }
+
+    #[test]
     fn matching_ignores_changing_refs() {
         let recorded = normalize(
             &json!({ "ok": true, "values": { "c1 Project name": "Atlas" },
@@ -498,11 +548,82 @@ mod tests {
             hidden && input["steps"][0]["args"]["secret"].is_string(),
             "{input}"
         );
+        // A private control without a value reads as empty, not `"[redacted]"`: a `press` that
+        // fails there (UI SDK hides why) is not kept either, by `ref` or by label.
+        let empty =
+            json!([{ "ref": "c6", "label": "Plan", "component": "radio-group", "value": null }]);
+        learn(&mut state, "", false, &empty);
+        let failed = json!({ "ok": false, "steps": [], "error": { "step": 0,
+            "message": "press on Plan (c6) failed: [redacted]" } });
+        for target in ["c6", "Plan"] {
+            let input =
+                json!({ "steps": [{ "ref": target, "action": "press", "args": ["Gold"] }] });
+            let (input, hidden) = rewrite(&mut state, "", "act", &input, Some(&failed)).unwrap();
+            assert!(hidden && !input.to_string().contains("Gold"), "{input}");
+        }
+        // Named by label, with a value, and the step changed nothing (the option already chosen).
+        let set = json!([{ "ref": "c7", "label": "Tier", "component": "radio-group", "value": "[redacted]" }]);
+        learn(&mut state, "", false, &set);
+        let same = json!({ "ok": true, "steps": [{ "step": 0, "result": "Pressed \"Silver\".", "changes": [] }] });
+        let input = json!({ "steps": [{ "ref": "Tier", "action": "press", "args": ["Silver"] }] });
+        let (input, hidden) = rewrite(&mut state, "", "act", &input, Some(&same)).unwrap();
+        assert!(hidden && !input.to_string().contains("Silver"), "{input}");
         // A normal button stays in the clear: its text comes from the app.
         let button = json!({ "steps": [{ "ref": "c5", "action": "press", "args": ["Save"] }] });
         let saved = json!({ "ok": true, "steps": [{ "step": 0, "ref": "c5", "changes": [] }] });
         let (input, _) = rewrite(&mut state, "", "act", &button, Some(&saved)).unwrap();
         assert_eq!(input["steps"][0]["args"], json!(["Save"]));
+    }
+
+    #[test]
+    fn ref_becomes_label_only_if_ui_sdk_finds_nothing_else_by_it() {
+        // UI SDK finds by the words of label and row, with punctuation as a space and accents
+        // folded (`wordsOf`); a label without words finds nothing.
+        let label_among = |mine: Value, others: Value| {
+            let mut snap = vec![json!({ "ref": "c1", "component": "button" })];
+            snap[0]
+                .as_object_mut()
+                .unwrap()
+                .extend(mine.as_object().unwrap().clone());
+            for (n, other) in others.as_array().unwrap().iter().enumerate() {
+                let mut c = json!({ "ref": format!("c{}", n + 2), "component": "button" });
+                c.as_object_mut()
+                    .unwrap()
+                    .extend(other.as_object().unwrap().clone());
+                snap.push(c);
+            }
+            let mut state = State::default();
+            learn(&mut state, "", true, &Value::Array(snap));
+            label_of(&state, "", "c1").map(|(label, _)| label)
+        };
+        for (mine, others) in [
+            (
+                json!({ "label": "Save" }),
+                json!([{ "label": "Save-draft" }]),
+            ),
+            (
+                json!({ "label": "Atlas" }),
+                json!([{ "label": "Delete", "row": "Atlas" }]),
+            ),
+            (json!({ "label": "Atlas" }), json!([{ "row": "Atlas" }])),
+            (json!({ "label": "Cafe" }), json!([{ "label": "Café" }])),
+            (
+                json!({ "label": "Strasse" }),
+                json!([{ "label": "Straße" }]),
+            ),
+            (json!({ "label": " - " }), json!([])),
+        ] {
+            assert_eq!(
+                label_among(mine.clone(), others.clone()),
+                None,
+                "{mine} {others}"
+            );
+        }
+        let unique = label_among(
+            json!({ "label": "Project name" }),
+            json!([{ "label": "Name" }]),
+        );
+        assert_eq!(unique.as_deref(), Some("Project name"));
     }
 
     #[test]
@@ -536,5 +657,137 @@ mod tests {
         assert_eq!(victim_now, "intact");
         assert_eq!(mode, 0o600);
         assert!(!is_link);
+    }
+
+    proptest::proptest! {
+        /// `hide` removes every secret of length >= 4 whether raw, JSON-escaped or after
+        /// `normalize` (`cN` → `c#`).
+        #[test]
+        fn hide_redacts_secret_raw_escaped_and_normalized(
+            prefix in "[a-zA-Z0-9\"\\\\\\n\\r\\t\\x01-\\x1f]{2,12}",
+            ref_num in 0u32..500,
+            suffix in "[a-zA-Z0-9\"\\\\\\n\\r\\t]{2,12}",
+        ) {
+            let secret = format!("{prefix} c{ref_num} {suffix}");
+            let norm = refs(&secret);
+            let printed = json!({
+                "got": {
+                    "raw": secret,
+                    "normalized": norm,
+                }
+            })
+            .to_string();
+            let shown = hide(printed, [&secret].into_iter());
+            for form in [secret.clone(), norm] {
+                let esc = Value::from(form.as_str()).to_string();
+                let inner = &esc[1..esc.len() - 1];
+                proptest::prop_assert!(!shown.contains(form.as_str()), "raw leak: {shown}");
+                proptest::prop_assert!(!shown.contains(inner), "escaped leak: {shown}");
+            }
+        }
+
+        /// `label_of` only replaces a `ref` with its label when the label has words and UI SDK's
+        /// word matcher (`label` + `row`, punctuation split, accents and `ß`) finds ONLY that
+        /// component in that window; other windows never interfere.
+        #[test]
+        fn label_of_only_picks_unambiguous_label_for_ui_sdk(
+            comps in proptest::collection::vec(
+                (
+                    "[A-Za-z0-9 \\-:/()ßé]{0,16}",
+                    "[A-Za-z0-9 \\-:/()ßé]{0,16}",
+                    proptest::bool::ANY,
+                ),
+                1..8,
+            ),
+            pick in 0usize..8,
+        ) {
+            let idx = pick % comps.len();
+            let mut state = State::default();
+            let mut main_snap = Vec::new();
+            let mut other_snap = Vec::new();
+            for (i, (label, row, in_main)) in comps.iter().enumerate() {
+                let c = json!({
+                    "ref": format!("c{}", i + 1),
+                    "label": label,
+                    "row": row,
+                    "component": "button",
+                });
+                if *in_main || i == idx {
+                    main_snap.push(c);
+                } else {
+                    other_snap.push(c);
+                }
+            }
+            learn(&mut state, "main", true, &Value::Array(main_snap.clone()));
+            learn(&mut state, "overlay", true, &Value::Array(other_snap));
+
+            let target_ref = format!("c{}", idx + 1);
+            let (target_label, _, _) = &comps[idx];
+            // Independent oracle matching UI SDK's `wordsOf(label + " " + row)`.
+            let ui_words = |s: &str| -> Vec<String> {
+                s.replace(['ß', 'ẞ'], "ss")
+                    .replace(['é', 'É'], "e")
+                    .to_lowercase()
+                    .split(|c: char| !c.is_alphanumeric())
+                    .filter(|w| !w.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let mine = ui_words(target_label);
+            let matches_in_main = main_snap
+                .iter()
+                .filter(|c| {
+                    let combined = format!(
+                        "{} {}",
+                        c["label"].as_str().unwrap_or_default(),
+                        c["row"].as_str().unwrap_or_default()
+                    );
+                    let theirs = ui_words(&combined);
+                    mine.iter().all(|m| theirs.contains(m))
+                })
+                .count();
+            let got = label_of(&state, "main", &target_ref).map(|(l, _)| l);
+            // If `label_of` returns Some(label), UI SDK's matcher must uniquely select only this
+            // component in `main` (and the label must have at least one word).
+            if let Some(lbl) = &got {
+                proptest::prop_assert_eq!(lbl, target_label);
+                proptest::prop_assert!(!mine.is_empty(), "empty label returned");
+                proptest::prop_assert_eq!(matches_in_main, 1, "ambiguous label {:?} in {:?}", lbl, main_snap);
+            } else if !mine.is_empty() && matches_in_main == 1 {
+                // Only allowed to decline if a non-ASCII char conservatively over-matched.
+                let has_non_ascii = main_snap.iter().any(|c| {
+                    !c["label"].as_str().unwrap_or_default().is_ascii()
+                        || !c["row"].as_str().unwrap_or_default().is_ascii()
+                });
+                proptest::prop_assert!(has_non_ascii, "unique ASCII label declined: {target_label:?} in {main_snap:?}");
+            }
+        }
+
+        /// `normalize` never merges distinct fields that share a label: it keeps all of them in
+        /// ascending `ref` order so shifting `ref` numbers preserves equality while changing any
+        /// value breaks `matches`.
+        #[test]
+        fn normalize_preserves_duplicate_labels_in_page_order(
+            values in proptest::collection::vec("[a-z]{1,8}", 2..6),
+            offset in 1u64..100,
+        ) {
+            let mut first = Map::new();
+            let mut shifted = Map::new();
+            for (i, v) in values.iter().enumerate() {
+                let r1 = (i as u64) + 1;
+                let r2 = r1 + offset;
+                first.insert(format!("c{r1} Name"), json!(v));
+                shifted.insert(format!("c{r2} Name"), json!(v));
+            }
+            let n1 = normalize(&Value::Object(first));
+            let n2 = normalize(&Value::Object(shifted.clone()));
+            proptest::prop_assert_eq!(n1.as_object().unwrap().len(), values.len());
+            proptest::prop_assert!(matches(&n1, &n2));
+
+            let mut mutated = shifted;
+            let k = format!("c{} Name", 1 + offset);
+            mutated.insert(k, json!("CHANGED!"));
+            proptest::prop_assert!(!matches(&n1, &normalize(&Value::Object(mutated))));
+        }
     }
 }

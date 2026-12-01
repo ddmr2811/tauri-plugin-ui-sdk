@@ -934,4 +934,106 @@ mod tests {
         // Changes at the start and the end: the whole middle, too much for the table.
         assert!(diff(&big, &format!("top\n{big}bottom\n")).is_none());
     }
+
+    proptest::proptest! {
+        /// `capabilities` never grants `ui-sdk:default` to a capability with `remote` or only
+        /// matching via `"*"`, regardless of the mix of capability files in the app.
+        #[test]
+        fn capabilities_never_grants_permission_to_remote_or_wildcard(
+            has_remote_main in proptest::bool::ANY,
+            has_wildcard in proptest::bool::ANY,
+            has_local_overlay in proptest::bool::ANY,
+            extra_windows in proptest::collection::vec("[a-z]{3,8}", 0..3),
+        ) {
+            let base = std::env::temp_dir().join(format!(
+                "ui-sdk-cap-{}-{has_remote_main}-{has_wildcard}-{has_local_overlay}-{}",
+                std::process::id(),
+                extra_windows.len()
+            ));
+            let _ = std::fs::remove_dir_all(&base);
+            let caps = base.join("src-tauri/capabilities");
+            std::fs::create_dir_all(&caps).unwrap();
+            if has_remote_main {
+                let mut wins = vec!["main".to_owned()];
+                wins.extend(extra_windows.iter().cloned());
+                std::fs::write(
+                    caps.join("01-remote.json"),
+                    json!({
+                        "identifier": "remote",
+                        "windows": wins,
+                        "remote": { "urls": ["https://example.com/*"] },
+                        "permissions": ["core:default"]
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            }
+            if has_wildcard {
+                std::fs::write(
+                    caps.join("02-wild.json"),
+                    json!({
+                        "identifier": "wild",
+                        "windows": ["*"],
+                        "permissions": ["core:default"]
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            }
+            if has_local_overlay {
+                std::fs::write(
+                    caps.join("03-overlay.json"),
+                    json!({
+                        "identifier": "overlay",
+                        "windows": ["overlay"],
+                        "permissions": ["core:default"]
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            }
+            let app = base.canonicalize().unwrap();
+            let opts = Options {
+                app,
+                webviews: vec!["main".into(), "overlay".into()],
+                yes: true,
+                write_mcp: Vec::new(),
+                repo: None,
+            };
+            let mut plan = Plan::default();
+            capabilities(&opts, &mut plan).unwrap();
+            for change in &plan.changes {
+                let name = change.path.file_name().unwrap().to_str().unwrap();
+                proptest::prop_assert_ne!(name, "01-remote.json", "modified remote capability");
+                proptest::prop_assert_ne!(name, "02-wild.json", "modified wildcard capability");
+            }
+            proptest::prop_assert_eq!(plan.changes.len(), usize::from(has_local_overlay));
+            let _ = std::fs::remove_dir_all(&base);
+        }
+
+        /// `quote` keeps plain safe tokens unquoted and wraps anything else in single quotes
+        /// that round-trip byte-for-byte without unescaped quotes or shell expansion.
+        #[test]
+        fn quote_neutralizes_shell_metacharacters_for_arbitrary_strings(
+            s in "[a-zA-Z0-9 _./:=@+\\-'\"$`;&|<>\\\\\\n\\u{2018}\\u{2019}]{0,40}"
+        ) {
+            let q = quote(&s);
+            let plain = !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_./:=@+-".contains(c));
+            if plain {
+                proptest::prop_assert_eq!(&q, &s);
+            } else {
+                proptest::prop_assert!(q.starts_with('\'') && q.ends_with('\''), "{q}");
+                #[cfg(not(windows))]
+                {
+                    let inner = &q[1..q.len() - 1];
+                    // Every `'` inside POSIX single quotes must appear exclusively as `'\''`.
+                    let unquoted = inner.replace(r"'\''", "\0");
+                    proptest::prop_assert!(!unquoted.contains('\''), "raw single quote in {q}");
+                    proptest::prop_assert_eq!(unquoted.replace('\0', "'"), s);
+                }
+            }
+        }
+    }
 }

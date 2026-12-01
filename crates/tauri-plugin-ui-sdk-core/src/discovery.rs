@@ -215,7 +215,8 @@ fn read(path: &Path) -> io::Result<(Entry, SystemTime)> {
 fn alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
-        let Ok(pid) = libc::pid_t::try_from(pid) else {
+        // 0 is no process: `kill(0, 0)` would ask about our own process group.
+        let Ok(pid @ 1..) = libc::pid_t::try_from(pid) else {
             return false;
         };
         // SAFETY: signal 0 only checks whether the process exists.
@@ -793,6 +794,8 @@ mod tests {
         let (mut live, mut live_bad) = (process(60), process(60));
         good(dead.id());
         good(live.id());
+        // pid 0 is no process (`kill(0, 0)` would ask about our own group).
+        good(0);
         // Permissions the reader rejects: 0644 on Unix (set explicitly, not umask-dependent);
         // inherited ACL on Windows.
         fs::write(file(live_bad.id()), "{}").unwrap();
@@ -804,7 +807,7 @@ mod tests {
         .unwrap();
 
         prune(&dir);
-        let left = [dead.id(), live.id(), live_bad.id()].map(|pid| file(pid).exists());
+        let left = [dead.id(), live.id(), live_bad.id(), 0].map(|pid| file(pid).exists());
         for child in [&mut live, &mut live_bad] {
             child.kill().unwrap();
             child.wait().unwrap();
@@ -816,5 +819,125 @@ mod tests {
             !left[2],
             "the one the reader rejects is removed even if its process is alive"
         );
+        assert!(!left[3], "the one of pid 0 is removed");
+    }
+
+    /// Exhaustively checks all 512 Unix permission modes (000..=777): only 0600 files inside a
+    /// 0700 directory are accepted by `list_in`, and every non-0600 file is removed by `prune`.
+    #[cfg(unix)]
+    #[test]
+    fn unix_rejects_every_non_0600_file_mode_and_non_0700_dir_mode() {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("ui-sdk-acl-all-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let entry = entry();
+        let payload = serde_json::to_vec(&entry).unwrap();
+        let path = dir.join(format!("{}.json", entry.pid));
+        let write_entry = || {
+            let mut f = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .unwrap();
+            f.write_all(&payload).unwrap();
+        };
+
+        write_entry();
+        for dir_mode in 0u32..=0o777 {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(dir_mode)).unwrap();
+            let got = list_in(&dir);
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(
+                got.len(),
+                usize::from(dir_mode == 0o700),
+                "dir_mode={dir_mode:o}"
+            );
+        }
+
+        for file_mode in 0u32..=0o777 {
+            if !path.exists() {
+                write_entry();
+            }
+            fs::set_permissions(&path, fs::Permissions::from_mode(file_mode)).unwrap();
+            let got = list_in(&dir);
+            assert_eq!(
+                got.len(),
+                usize::from(file_mode == 0o600),
+                "file_mode={file_mode:o}"
+            );
+            prune(&dir);
+            assert_eq!(
+                path.exists(),
+                file_mode == 0o600,
+                "prune file_mode={file_mode:o}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A FIFO with mode 0600 never hangs `list_in` or `prune` (`O_NONBLOCK`), and a symlink to a
+    /// valid 0600 file is never followed (`O_NOFOLLOW`).
+    #[cfg(unix)]
+    #[test]
+    fn unix_fifo_and_symlink_do_not_hang_or_follow() {
+        use std::{
+            ffi::CString,
+            os::unix::{
+                ffi::OsStrExt,
+                fs::{DirBuilderExt, OpenOptionsExt},
+            },
+            sync::mpsc,
+            time::Duration,
+        };
+        let base = std::env::temp_dir().join(format!("ui-sdk-fifo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir(&base).unwrap();
+        let dir = base.join("ui-sdk");
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+
+        let entry = entry();
+        let outside = base.join("outside.json");
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&outside)
+            .unwrap();
+        f.write_all(&serde_json::to_vec(&entry).unwrap()).unwrap();
+        drop(f);
+
+        // Symlink to a valid 0600 file with a live pid.
+        let link = dir.join(format!("{}.json", entry.pid));
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+
+        // FIFO with mode 0600 and a live child pid.
+        let mut live = process(60);
+        let fifo = dir.join(format!("{}.json", live.id()));
+        let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: valid NUL-terminated path and mode 0600.
+        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+
+        let (tx, rx) = mpsc::channel();
+        let dir_for_thread = dir.clone();
+        std::thread::spawn(move || {
+            let found = list_in(&dir_for_thread);
+            prune(&dir_for_thread);
+            let _ = tx.send(found.len());
+        });
+        let result = rx.recv_timeout(Duration::from_secs(2));
+        let fifo_left = fifo.exists();
+        live.kill().unwrap();
+        live.wait().unwrap();
+        let _ = fs::remove_dir_all(&base);
+
+        assert_eq!(
+            result.expect("list_in/prune hung on FIFO"),
+            0,
+            "neither FIFO nor symlink may be accepted"
+        );
+        assert!(!fifo_left, "prune must remove a 0600 FIFO");
     }
 }

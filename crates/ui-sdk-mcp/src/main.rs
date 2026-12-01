@@ -27,7 +27,7 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 use tauri_plugin_ui_sdk_core::{
-    Calls, Page, discovery,
+    Calls, Page, discovery, lock,
     transport::{self, MAX_LINE, read_line},
 };
 use tokio::{
@@ -73,9 +73,7 @@ struct Link {
 
 impl Link {
     fn waiting(&self) -> std::sync::MutexGuard<'_, Vec<oneshot::Sender<Option<Vec<Value>>>>> {
-        self.waiting_tools
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock(&self.waiting_tools)
     }
 
     fn open(&self) -> bool {
@@ -83,9 +81,17 @@ impl Link {
     }
 
     async fn tools(&self) -> Option<Vec<Value>> {
+        let page = self.calls.page()?;
         let (tx, rx) = oneshot::channel();
-        self.waiting().push(tx);
-        self.calls.page()?.send(json!({ "tools": true })).ok()?;
+        {
+            let mut waiting = self.waiting();
+            waiting.retain(|tx| !tx.is_closed());
+            waiting.push(tx);
+        }
+        if !self.open() {
+            return None;
+        }
+        page.send(json!({ "tools": true })).ok()?;
         timeout(Duration::from_secs(5), rx).await.ok()?.ok()?
     }
 
@@ -210,9 +216,7 @@ impl Server {
     }
 
     fn seen(&self) -> std::sync::MutexGuard<'_, Option<Instance>> {
-        self.seen
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock(&self.seen)
     }
 
     async fn call(&self, tool: &str, input: Value) -> Result<Value, String> {
@@ -555,5 +559,24 @@ mod tests {
         assert!(act().await.is_ok());
 
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn timed_out_tools_requests_do_not_accumulate_closed_waiters() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let link = Link {
+            instance: "inst".into(),
+            calls: Calls::default(),
+            waiting_tools: Default::default(),
+        };
+        link.calls.connect(Wire(tx));
+        for _ in 0..20 {
+            assert!(link.tools().await.is_none());
+        }
+        assert!(
+            link.waiting().len() <= 1,
+            "leaked {} closed waiters in waiting_tools",
+            link.waiting().len()
+        );
     }
 }

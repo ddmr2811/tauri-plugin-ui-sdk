@@ -27,7 +27,8 @@ const CHANGES_TOOL = {
     "Changes to the page's components, oldest first, as `{changes, next, more?, dropped?, reset?}`: " +
     "by the person, by the app or by you (`source`). Pass `next` as `since` in your next call to " +
     "get only what changed after; without `since`, you get the last 100. Repeated changes to the " +
-    "same component and key from the same source in a row come as one, with the first `previous`. " +
+    "same component and key from the same source in a row come as one, with the first `previous`, " +
+    "until a call returns them. " +
     "Hidden components aren't reported until they show; private values read \"[redacted]\". " +
     "With `wait`, if nothing has changed yet, waits up to that many seconds for the first change. " +
     "`more`: call again with `next` for the rest. `dropped`: some changes after `since` were left " +
@@ -63,11 +64,14 @@ const CURRENT: unique symbol = Symbol.for("tauri-plugin-ui-sdk-api/current");
 const doc = globalThis as typeof globalThis & { [CURRENT]?: () => void };
 
 /**
- * Ids of the `act` and `query` calls UI SDK has not resolved yet, in order. UI SDK runs them one
- * at a time, so the first is the one going through `allow`: `confirm` sends it to Rust so the
- * app's log ties the user's answer to that call.
+ * Ids of the `act` and `query` calls UI SDK has not resolved yet, in order, per `agent`. Each
+ * agent runs them one at a time, so the first is the one going through `allow`: `confirm` sends
+ * the one of the agent last connected to Rust, so the app's log ties the user's answer to that
+ * call. Per agent: a new `connect` with the same agent still waits behind its earlier calls, and
+ * a new agent does not.
  */
-const asking: number[] = [];
+const queues = new WeakMap<Agent, number[]>();
+let asking: number[] = [];
 
 /**
  * Connects the `agent` of `createAgent` (UI SDK) to Tauri's `ui-sdk` plugin.
@@ -77,6 +81,8 @@ const asking: number[] = [];
 export async function connect(agent: Agent): Promise<() => void> {
   doc[CURRENT]?.();
   const running = new Map<number, AbortController>();
+  const queue = queues.get(agent) ?? [];
+  queues.set(agent, queue);
   let open = true;
   let stop: (() => void) | undefined;
   // The latest changes, numbered. Reading does not clear them: each client keeps its own cursor
@@ -85,11 +91,12 @@ export async function connect(agent: Agent): Promise<() => void> {
   const log: { n: number; change: Change }[] = [];
   let last = 0;
   let evicted = 0; // the number of the newest one dropped
+  let delivered = 0; // the newest one a reply has carried: it is not merged any more
   const waiters = new Set<() => void>();
 
   function onChange(change: Change) {
     const prev = log.at(-1)?.change;
-    if (prev && prev.ref === change.ref && prev.key === change.key && prev.source === change.source) {
+    if (prev && last > delivered && prev.ref === change.ref && prev.key === change.key && prev.source === change.source) {
       log.pop();
       change = { ...change, previous: prev.previous };
     }
@@ -143,6 +150,7 @@ export async function connect(agent: Agent): Promise<() => void> {
       out.push(item);
       next = n;
     }
+    delivered = Math.max(delivered, next);
     return {
       changes: out,
       next: `${epoch}.${next}`,
@@ -173,10 +181,10 @@ export async function connect(agent: Agent): Promise<() => void> {
     const abort = new AbortController();
     running.set(id, abort);
     const asks = tool === "act" || tool === "query";
-    if (asks) asking.push(id);
+    if (asks) queue.push(id);
     try {
       const result = await execute(tool, input, abort.signal).finally(() => {
-        if (asks) asking.splice(asking.indexOf(id), 1);
+        if (asks) queue.splice(queue.indexOf(id), 1);
       });
       await invoke("plugin:ui-sdk|respond", { id, ok: true, result });
     } catch (e) {
@@ -199,6 +207,7 @@ export async function connect(agent: Agent): Promise<() => void> {
     if (doc[CURRENT] === close) delete doc[CURRENT];
   };
   doc[CURRENT] = close;
+  asking = queue;
   const tools = agent.subscribe ? [...agent.tools, CHANGES_TOOL] : agent.tools;
   await invoke("plugin:ui-sdk|hello", { tools, onCall });
   // After `hello`: if it fails (without the `agent` feature), nothing is left listening.
@@ -226,17 +235,21 @@ export async function confirm(
   if (signal?.aborted) return false;
   // So that `dismiss` closes this dialog and not another one in the same window.
   const id = crypto.getRandomValues(new Uint32Array(1))[0];
-  const aborted = new Promise<false>((r) =>
-    signal?.addEventListener(
-      "abort",
-      () => {
-        r(false);
-        invoke("plugin:ui-sdk|dismiss", { id }).catch(() => {});
-      },
-      { once: true },
-    ),
-  );
+  let answered = () => {};
+  const aborted = new Promise<false>((r) => {
+    const dismiss = () => {
+      r(false);
+      invoke("plugin:ui-sdk|dismiss", { id }).catch(() => {});
+    };
+    signal?.addEventListener("abort", dismiss, { once: true });
+    // Once answered, aborting later (the next step of the same `act`) does not dismiss it.
+    answered = () => signal?.removeEventListener("abort", dismiss);
+  });
   const call = asking[0] ?? null;
   const answer = invoke<boolean>("plugin:ui-sdk|confirm", { text, title, yes, no, id, call });
-  return (await Promise.race([answer, aborted])) && !signal?.aborted;
+  try {
+    return (await Promise.race([answer, aborted])) && !signal?.aborted;
+  } finally {
+    answered();
+  }
 }

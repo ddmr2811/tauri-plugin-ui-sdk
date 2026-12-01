@@ -21,7 +21,7 @@ use std::{
     fmt, io,
     net::Ipv4Addr,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -35,7 +35,7 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
 };
 
-use crate::{Error, discovery};
+use crate::{Error, discovery, lock};
 
 pub const MAX_LINE: usize = 1024 * 1024;
 pub const HELLO_LIMIT: Duration = Duration::from_secs(2);
@@ -344,7 +344,7 @@ async fn connection<A: Agent>(
                 }
             }
             (Some(id), None, Some(Value::Bool(true)), None) if m.len() == 2 => {
-                let mut running = running.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut running = lock(&running);
                 if let Some(cancel) = running.get_mut(&id) {
                     cancel.take();
                 }
@@ -352,7 +352,7 @@ async fn connection<A: Agent>(
             (Some(id), Some(Value::String(tool)), None, None) => {
                 let (cancel, cancelled) = oneshot::channel();
                 let busy = {
-                    let mut running = running.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut running = lock(&running);
                     if running.contains_key(&id) {
                         break; // id in use: another call with that id has not finished
                     }
@@ -383,7 +383,7 @@ async fn connection<A: Agent>(
                         Some(_) => out.reserve().await.ok(),
                         None => None,
                     };
-                    let mut running = running.lock().unwrap_or_else(PoisonError::into_inner);
+                    let mut running = lock(&running);
                     if let Some((slot, answer)) = slot.zip(answer) {
                         slot.send(answer);
                     }
@@ -394,11 +394,7 @@ async fn connection<A: Agent>(
         }
     }
     // Connection closed or outside the protocol: its calls are dropped and it closes.
-    for cancel in running
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .values_mut()
-    {
+    for cancel in lock(&running).values_mut() {
         cancel.take();
     }
     writer.abort();
@@ -691,5 +687,101 @@ mod tests {
                 .await;
         assert!(closed.is_ok(), "the 17th connection is still open");
         assert_eq!(got, b"");
+    }
+
+    proptest::proptest! {
+        /// Nonces must be exactly 64 lowercase hex digits (both `is_nonce` and `client_hello`),
+        /// client and server proofs never collide, distinct tokens produce distinct proofs, the
+        /// token never appears in `proof` or `instance`, and `same` checks every byte.
+        #[test]
+        fn hmac_and_nonce_invariants(
+            tok1 in "[0-9a-f]{64}",
+            tok2 in "[0-9a-f]{64}",
+            ns in "[0-9a-f]{64}",
+            nc in "[0-9a-f]{64}",
+            flip_pos in 0usize..64,
+            extra_hex in "[0-9a-f]",
+            a in "[a-zA-Z0-9_-]{1,64}",
+            byte_pos in 0usize..64,
+            xor_mask in 1u8..=127,
+        ) {
+            // Valid 64-lowercase-hex nonce is accepted by both `is_nonce` and `client_hello`.
+            proptest::prop_assert!(is_nonce(&nc));
+            let ok_line = json!({
+                "hello": { "nonce": nc, "proof": proof(&tok1, CLIENT, &ns, &nc) }
+            })
+            .to_string();
+            proptest::prop_assert!(client_hello(ok_line.as_bytes()).is_some());
+
+            // Boundary perturbations: 63 chars, 65 chars, non-hex char, uppercase hex char.
+            let mut bad_cases = vec![
+                nc[..63].to_owned(),
+                format!("{nc}{extra_hex}"),
+                {
+                    let mut b = nc.as_bytes().to_vec();
+                    b[flip_pos] = b'g';
+                    String::from_utf8(b).unwrap()
+                },
+            ];
+            if let Some(alpha) = nc.bytes().position(|b| b.is_ascii_lowercase()) {
+                let mut b = nc.as_bytes().to_vec();
+                b[alpha] = b[alpha].to_ascii_uppercase();
+                bad_cases.push(String::from_utf8(b).unwrap());
+            }
+            for bad in bad_cases {
+                proptest::prop_assert!(!is_nonce(&bad), "accepted bad nonce: {bad}");
+                let line = json!({
+                    "hello": { "nonce": bad, "proof": proof(&tok1, CLIENT, &ns, &bad) }
+                })
+                .to_string();
+                proptest::prop_assert!(client_hello(line.as_bytes()).is_none(), "client_hello accepted: {bad}");
+            }
+
+            let c = proof(&tok1, CLIENT, &ns, &nc);
+            let s = proof(&tok1, SERVER, &ns, &nc);
+            proptest::prop_assert_ne!(&c, &s);
+            proptest::prop_assert!(is_nonce(&c) && is_nonce(&s));
+            proptest::prop_assert_ne!(&c, &tok1);
+            proptest::prop_assert_ne!(&instance(&tok1), &tok1);
+            if tok1 != tok2 {
+                proptest::prop_assert_ne!(c, proof(&tok2, CLIENT, &ns, &nc));
+                proptest::prop_assert_ne!(instance(&tok1), instance(&tok2));
+            }
+
+            // `same` returns true on identical strings and false on any differing byte or length.
+            proptest::prop_assert!(same(&a, &a));
+            proptest::prop_assert!(!same(&a, &a[..a.len() - 1]));
+            proptest::prop_assert!(!same(&a, ""));
+            let mut mutated = a.as_bytes().to_vec();
+            let pos = byte_pos % mutated.len();
+            mutated[pos] ^= xor_mask;
+            if let Ok(b) = String::from_utf8(mutated) {
+                proptest::prop_assert!(!same(&a, &b));
+            }
+        }
+
+        /// `read_line` never returns more than `max` bytes nor an unterminated line.
+        #[test]
+        fn read_line_never_exceeds_max_or_returns_unterminated(
+            data in proptest::collection::vec(proptest::num::u8::ANY, 0..300),
+            max in 1usize..128,
+        ) {
+            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            let got = rt.block_on(read_line(&mut std::io::Cursor::new(data.as_slice()), max));
+            let first_nl = data.iter().position(|&b| b == b'\n');
+            match got {
+                Ok(None) => proptest::prop_assert!(data.is_empty()),
+                Ok(Some(line)) => {
+                    proptest::prop_assert!(line.len() <= max);
+                    proptest::prop_assert_eq!(line.last(), Some(&b'\n'));
+                    proptest::prop_assert_eq!(Some(line.len() - 1), first_nl);
+                }
+                Err(e) => {
+                    proptest::prop_assert_eq!(e.kind(), io::ErrorKind::InvalidData);
+                    proptest::prop_assert!(!data.is_empty());
+                    proptest::prop_assert!(first_nl.is_none_or(|pos| pos + 1 > max));
+                }
+            }
+        }
     }
 }

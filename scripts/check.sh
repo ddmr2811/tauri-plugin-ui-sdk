@@ -11,7 +11,7 @@ for d in crates/*/ guest-js/; do cmp -s LICENSE "$d/LICENSE" && cmp -s NOTICE "$
 cargo fmt --all --check
 cargo clippy -p ui-sdk-mcp -p tauri-plugin-ui-sdk-core --all-targets -- -D warnings
 cargo test -p tauri-plugin-ui-sdk-core -p ui-sdk-mcp
-(cd guest-js && npm ci --no-audit --no-fund && npx tsc --noEmit)
+(cd guest-js && npm ci --no-audit --no-fund && npx tsc --noEmit && npm test)
 # The example's three frontends (the app embeds the Vue one unless TAURI_CONFIG says otherwise, see live.sh).
 for f in vue react svelte; do (cd examples/tauri-$f && npm ci --no-audit --no-fund && npm run build); done
 cargo clippy -p tauri-plugin-ui-sdk-core -p tauri-plugin-ui-sdk -p ui-sdk-tauri-vue-example --all-targets --all-features --target "$PLUGIN_TARGET" -- -D warnings

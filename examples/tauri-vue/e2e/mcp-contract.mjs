@@ -8,26 +8,16 @@
 import { spawn } from "node:child_process"
 import { readFileSync } from "node:fs"
 import { isDeepStrictEqual } from "node:util"
-import { createInterface } from "node:readline"
 import { agentTools } from "@ui-sdk/core/agent"
+import { sleep, start } from "./mcp-client.mjs"
 
 const [mcpBin, answerBin, appLog] = process.argv.slice(2)
-const mcp = spawn(mcpBin, [], { stdio: ["pipe", "pipe", "inherit"] })
-const waiting = new Map()
-const seen = new Set()
-let next = 1
-createInterface({ input: mcp.stdout }).on("line", (line) => {
-  const m = JSON.parse(line)
-  seen.add(m.id)
-  waiting.get(m.id)?.(m)
-})
-const send = (m) => mcp.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...m })}\n`)
-const request = (method, params) => {
-  const id = next++
-  send({ id, method, params })
-  return { id, reply: new Promise((r) => waiting.set(id, r)) }
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+// The example's two allowed windows, in the order of its list (`webviews` in main.rs).
+const WINDOWS = ["main", "overlay"]
+const windowsOf = (t) => t?.inputSchema?.properties?.window?.enum
+const { mcp, send, request, seen, tools } = await start(mcpBin, [], "mcp-contract", (tools) =>
+  isDeepStrictEqual(windowsOf(tools.find((t) => t.name === "act")), WINDOWS),
+)
 const text = (m) => m.result?.content?.[0]?.text ?? JSON.stringify(m)
 // With two allowed windows, `window` is required; unless told otherwise, `main`.
 const call = async (name, args) =>
@@ -69,22 +59,6 @@ let failed = false
 const check = (step, ok, result) => {
   console.log(JSON.stringify({ step, ok, result }))
   if (!ok) failed = true
-}
-
-await request("initialize", {
-  protocolVersion: "2025-06-18",
-  capabilities: {},
-  clientInfo: { name: "mcp-contract", version: "0" },
-}).reply
-send({ method: "notifications/initialized" })
-// The example's two allowed windows, in the order of its list (`webviews` in main.rs).
-const WINDOWS = ["main", "overlay"]
-const windowsOf = (t) => t?.inputSchema?.properties?.window?.enum
-let tools = []
-for (let i = 0; !isDeepStrictEqual(windowsOf(tools.find((t) => t.name === "act")), WINDOWS); i++) {
-  if (i > 30) throw new Error(`ui-sdk-mcp does not publish "act" with the windows ${WINDOWS}`)
-  if (i) await sleep(2000)
-  tools = (await request("tools/list", {}).reply).result?.tools ?? []
 }
 
 // Without the `window` argument, which the bridge adds (required) when more than one window is allowed.

@@ -6,7 +6,7 @@
 //
 // Usage: node demo.mjs <ui-sdk-mcp> <answer-dialog> [--pause ms]   (app started with UI_SDK_AGENT=1)
 import { spawn } from "node:child_process"
-import { createInterface } from "node:readline"
+import { sleep, start } from "./mcp-client.mjs"
 
 const [mcpBin, answerBin, ...rest] = process.argv.slice(2)
 if (!answerBin) {
@@ -14,19 +14,6 @@ if (!answerBin) {
   process.exit(2)
 }
 const pause = rest[0] === "--pause" ? Number(rest[1]) : 0
-const mcp = spawn(mcpBin, [], { stdio: ["pipe", "pipe", "inherit"] })
-const waiting = new Map()
-let next = 1
-createInterface({ input: mcp.stdout }).on("line", (line) => {
-  const m = JSON.parse(line)
-  waiting.get(m.id)?.(m)
-})
-const request = (method, params) => {
-  const id = next++
-  mcp.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`)
-  return new Promise((r) => waiting.set(id, r))
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const t0 = performance.now()
 const print = (o) => console.log(JSON.stringify({ t: Math.round(performance.now() - t0), ...o }))
 
@@ -34,21 +21,16 @@ const call = async (name, args) => {
   await sleep(pause)
   print({ event: "call", tool: name, args })
   const start = performance.now()
-  const m = await request("tools/call", { name, arguments: { window: "main", ...args } })
+  const m = await request("tools/call", { name, arguments: { window: "main", ...args } }).reply
   const ms = Math.round(performance.now() - start)
   const text = m.result?.content?.[0]?.text ?? JSON.stringify(m)
   print({ event: "reply", tool: name, ms, chars: text.length, text })
   return JSON.parse(text)
 }
 
-await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "demo", version: "0" } })
-mcp.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`)
-for (let i = 0; ; i++) {
-  const tools = (await request("tools/list", {})).result?.tools ?? []
-  if (tools.find((t) => t.name === "act")?.inputSchema?.properties?.window?.enum?.includes("main")) break
-  if (i > 45) throw new Error("the app does not publish its tools")
-  await sleep(2000)
-}
+const { mcp, request } = await start(mcpBin, [], "demo", (tools) =>
+  tools.find((t) => t.name === "act")?.inputSchema?.properties?.window?.enum?.includes("main"),
+)
 print({ event: "ready" })
 
 await call("snapshot", {})

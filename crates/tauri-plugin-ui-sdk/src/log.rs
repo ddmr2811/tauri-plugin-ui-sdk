@@ -190,3 +190,79 @@ impl Drop for Pending<'_> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[derive(Clone, Debug)]
+    enum Step {
+        Start,
+        Finish(usize),
+        Read,
+    }
+
+    proptest! {
+        /// Calls that finish out of order are numbered when written, never when started: a reader
+        /// polling with `since` sees every finished call with strictly increasing `n` and never
+        /// skips a slow call that finishes after a newer one.
+        #[test]
+        fn out_of_order_finishes_never_skip_entries_for_since_readers(
+            steps in proptest::collection::vec(
+                prop_oneof![
+                    Just(Step::Start),
+                    (0usize..20).prop_map(Step::Finish),
+                    Just(Step::Read),
+                ],
+                1..80,
+            ),
+        ) {
+            let log = Log::default();
+            let mut in_flight: Vec<(u64, Pending<'_>)> = Vec::new();
+            let mut next_tag = 0u64;
+            let mut finished_tags: Vec<u64> = Vec::new();
+            let mut read_tags: Vec<u64> = Vec::new();
+            let mut since = 0u64;
+
+            for step in steps {
+                match step {
+                    Step::Start if in_flight.len() < 16 => {
+                        let tag = next_tag;
+                        next_tag += 1;
+                        let mut p = log.start("snapshot", Some("main".into()));
+                        p.input = json!({ "tag": tag });
+                        in_flight.push((tag, p));
+                    }
+                    Step::Finish(idx) if !in_flight.is_empty() => {
+                        let at = idx % in_flight.len();
+                        let (tag, p) = in_flight.remove(at);
+                        p.finish(&Ok(json!([])));
+                        finished_tags.push(tag);
+                    }
+                    Step::Read => {
+                        for e in log.entries(Some(since)) {
+                            let n = e["n"].as_u64().unwrap();
+                            proptest::prop_assert!(n > since, "n={n} <= since={since}");
+                            since = n;
+                            read_tags.push(e["input"]["tag"].as_u64().unwrap());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for (tag, p) in in_flight {
+                p.finish(&Ok(json!([])));
+                finished_tags.push(tag);
+            }
+            for e in log.entries(Some(since)) {
+                let n = e["n"].as_u64().unwrap();
+                proptest::prop_assert!(n > since);
+                since = n;
+                read_tags.push(e["input"]["tag"].as_u64().unwrap());
+            }
+            // Fewer than MAX_ENTRIES = 200 calls ran, so every single finished call must be seen.
+            proptest::prop_assert_eq!(read_tags, finished_tags);
+        }
+    }
+}

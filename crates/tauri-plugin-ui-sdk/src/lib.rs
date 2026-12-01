@@ -372,21 +372,103 @@ mod agent {
                     event: WindowEvent::Destroyed,
                     ..
                 } => {
-                    crate::confirm::page_gone(label);
+                    // Disconnect before retiring any dialog: paired with `confirm::take_for`, this
+                    // closes the race where a confirm IPC is in flight when the window closes.
                     if let Some(calls) = app.ui_sdk().calls(label) {
                         calls.disconnect();
                     }
+                    crate::confirm::page_gone(label);
                 }
                 _ => {}
             })
             .on_page_load(|webview, payload| {
                 // Only on start: `Finished` may arrive after the new page's `hello`.
                 if matches!(payload.event(), PageLoadEvent::Started) {
-                    crate::confirm::page_gone(webview.window().label());
                     if let Some(calls) = webview.ui_sdk().calls(webview.label()) {
                         calls.disconnect();
                     }
+                    crate::confirm::page_gone(webview.window().label());
                 }
             })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use proptest::prelude::*;
+
+        proptest! {
+            /// With 2+ allowed windows, `route` requires `input.window` to be a listed label,
+            /// removes it before passing the input to UI SDK and preserves all other fields; with
+            /// 1 window it leaves `input` untouched; with 0 it returns `NotConnected`.
+            #[test]
+            fn route_requires_listed_window_for_multi_window_and_strips_it(
+                raw_labels in proptest::collection::vec("[a-z]{2,8}", 0..5),
+                pick_listed in any::<bool>(),
+                pick_idx in 0usize..5,
+                other_asked in prop::option::of(prop_oneof![
+                    "[a-z]{2,8}".prop_map(Value::String),
+                    any::<i64>().prop_map(Value::from),
+                    Just(Value::Null),
+                ]),
+                extra_val in "[a-z0-9]{0,12}",
+                non_object in any::<bool>(),
+            ) {
+                let builder = crate::Builder::default().webviews(raw_labels.iter().cloned());
+                let labels = builder.webviews;
+                // Deduplication keeps first-seen order without duplicates.
+                let mut seen = std::collections::HashSet::new();
+                for l in &labels {
+                    proptest::prop_assert!(seen.insert(l.clone()), "duplicate label {l}");
+                }
+                let ui = UiSdk {
+                    pages: labels.iter().cloned().map(|l| (l, Calls::default())).collect(),
+                    log: Default::default(),
+                };
+                let asked = if pick_listed && !labels.is_empty() {
+                    Some(Value::String(labels[pick_idx % labels.len()].clone()))
+                } else {
+                    other_asked
+                };
+                let mut input = if non_object {
+                    json!(extra_val)
+                } else {
+                    let mut m = serde_json::Map::new();
+                    m.insert("extra".into(), json!(extra_val));
+                    if let Some(w) = &asked {
+                        m.insert("window".into(), w.clone());
+                    }
+                    Value::Object(m)
+                };
+                let before = input.clone();
+                let res = ui.route(&mut input);
+                match labels.as_slice() {
+                    [] => proptest::prop_assert!(matches!(res, Err(Error::NotConnected))),
+                    [only] => {
+                        let (picked, _) = res.expect("single window always routes");
+                        proptest::prop_assert_eq!(picked, only.as_str());
+                        proptest::prop_assert_eq!(input, before);
+                    }
+                    _ => {
+                        let valid_window = (!non_object)
+                            .then(|| asked.as_ref().and_then(Value::as_str))
+                            .flatten()
+                            .filter(|w| labels.iter().any(|l| l == w));
+                        match valid_window {
+                            Some(w) => {
+                                let (picked, _) = res.expect("listed window must route");
+                                proptest::prop_assert_eq!(picked, w);
+                                proptest::prop_assert!(input.get("window").is_none());
+                                proptest::prop_assert_eq!(input.get("extra"), Some(&json!(extra_val)));
+                            }
+                            None => {
+                                let rejected = matches!(res, Err(Error::Window { .. }));
+                                proptest::prop_assert!(rejected);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

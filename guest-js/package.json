@@ -36,12 +36,14 @@
   "scripts": {
     "build": "tsc",
     "check": "tsc --noEmit",
+    "test": "node --test test/",
     "prepack": "npm run build"
   },
   "dependencies": {
     "@tauri-apps/api": "^2"
   },
   "devDependencies": {
+    "fast-check": "^4.11.0",
     "typescript": "^5"
   }
 }

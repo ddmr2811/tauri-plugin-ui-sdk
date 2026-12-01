@@ -23,7 +23,7 @@ Or let your agent do it: `npx skills add ddmr2811/tauri-plugin-ui-sdk` installs 
 
 The agent gets the four tools of UI SDK's `createAgent`, with UI SDK's own schema: `snapshot`, `query` and `act`, plus `changes`, which tells it what changed since its last call. The bridge reimplements nothing from UI SDK: it carries the calls to the WebView and brings the replies back. It can also record an agent's session and replay it as a UI test (`--record` and `replay`), and keeps a log of what the agent did for the app to show.
 
-> **Status: 0.1.0, early.** Tested on Linux. UI SDK itself is in beta. Read [Security and limits](#security-and-limits) before you ship anything with it.
+> **Status: 0.1.0, early.** Tested on Linux and Windows. UI SDK itself is in beta. Read [Security and limits](#security-and-limits) before you ship anything with it.
 
 ## Before and after
 
@@ -89,7 +89,7 @@ The repository also has an example app (`examples/tauri-vue`, with the same scre
 | Platform | Status |
 |---|---|
 | Linux (WebKitGTK) | **Tested.** Full end-to-end test over real MCP under Xvfb, with the Vue, React and Svelte examples. |
-| Windows 10/11 (WebView2) | **Partly tested.** The bridge and the confirmation dialog were run on Windows before 2026-11-29. What was added since (several windows, the app log, record/replay, `changes`, `install`) is checked to compile for Windows but has not been run there yet. |
+| Windows 10/11 (WebView2) | **Tested.** The full end-to-end kit (MCP contract, two windows, confirmation dialog, app log, key file permissions) passed on Windows on 2026-12-01. Not part of the regular test run: it is repeated by hand before a release. |
 | macOS | **Not compiled and not tested.** `confirm` has no native dialog there yet: it **always rejects** without asking. |
 | iOS, Android | **Not supported.** |
 
@@ -226,7 +226,7 @@ ui-sdk-mcp replay flow.json --secret 'API key#1=…'             # replays it ag
 
 - **What is recorded:** `snapshot`, `query` and `act`, with their expected result (not `changes`: it depends on timing). The file is rewritten after every call, so a session that is cut short is not lost. **It never overwrites a recording:** if `flow.json` exists, the session goes to `flow-2.json` (and says so). A cancelled `act` is marked, and replay refuses that flow.
 - **By label:** a `ref` the agent read in a `snapshot` or `query` of that window is recorded as its label, if that label names a single component (UI SDK matches by words: "Name" doesn't work if there is also "Project name"). Otherwise the `ref` stays, and replay fails instead of matching by chance. Comparison ignores `ref`, `id`, `next` and the `cN` in texts; two fields with the same label are compared in page order.
-- **What the agent reads is recorded in plain text; private arguments and the token are not.** Every `snapshot` and `query` is stored whole as the expected result (names, emails, whatever is on screen): **record with test data.** The file is created with mode 0600 on Unix. An argument is only recorded if UI SDK shows it is not private (the same rule as the app log) or if it is a button's text (`press`) and the step touched nothing private. Otherwise it becomes `{"secret": "<label>#n", "type": …}`, one name per step, which you pass on replay with `--secret '<label>#n=<value>'` or `--secrets file.json` (so it doesn't show in `ps`). That step's error is not recorded either, and replay doesn't print it. The token never goes through the tools.
+- **What the agent reads is recorded in plain text; private arguments and the token are not.** Every `snapshot` and `query` is stored whole as the expected result (names, emails, whatever is on screen): **record with test data.** The file is created with mode 0600 on Unix. An argument is only recorded if UI SDK shows it is not private (the same rule as the app log) or if it is a button's text (`press`), the step ran and touched nothing private, and it names no component the recorder read as private. Otherwise it becomes `{"secret": "<label>#n", "type": …}`, one name per step, which you pass on replay with `--secret '<label>#n=<value>'` or `--secrets file.json` (so it doesn't show in `ps`). That step's error is not recorded either, and replay doesn't print it. The token never goes through the tools.
 - **Replay** checks first that all secrets are there, waits until the windows the flow uses are connected, runs each step, prints one line per step and **stops at the first one that doesn't match**, with `step`, `expected` and `got`. Exit codes: 0 all match, 1 a step doesn't match, 2 bad file, version or secrets, 3 no app.
 - **Irreversible steps still ask:** a step on `data-agent-confirm` opens the native dialog, and nobody approves it automatically. In the project's E2E, a helper plays the user and answers it; the example app needed no exception.
 

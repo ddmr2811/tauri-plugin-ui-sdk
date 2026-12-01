@@ -48,16 +48,98 @@ enum Slot {
     /// An open native dialog: the id the page gave it and a number of its own. `retired`: the
     /// call aborted or the page went away, and the dialog closes as `no`.
     Open { id: u32, seq: u64, retired: bool },
-    /// `dismiss` of a call whose dialog has not opened yet: it will not open.
-    Early(u32),
     /// A retired or declined dialog closed: nothing is asked until then.
     Cooling(Instant),
 }
 
-static SLOTS: Mutex<BTreeMap<String, Slot>> = Mutex::new(BTreeMap::new());
+struct Slots {
+    windows: BTreeMap<String, Slot>,
+    /// Ids of calls dismissed before their dialog opened: those do not open. The page draws them
+    /// at random, so one list serves the whole app; the oldest goes past [`MAX_EARLY`].
+    early: Vec<u32>,
+}
+
+impl Slots {
+    const fn new() -> Self {
+        Self {
+            windows: BTreeMap::new(),
+            early: Vec::new(),
+        }
+    }
+
+    fn take_at(&mut self, window: &str, id: u32, now: Instant) -> Option<u64> {
+        // One at a time in the whole app: otherwise the agent would cancel the one in one window
+        // and open another in the window next to it, where the user was about to click.
+        if self.windows.values().any(|slot| match slot {
+            Slot::Open { .. } => true,
+            Slot::Cooling(until) => now < *until,
+        }) {
+            return None;
+        }
+        if let Some(at) = self.early.iter().position(|early| *early == id) {
+            self.early.remove(at);
+            return None;
+        }
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        self.windows.insert(
+            window.into(),
+            Slot::Open {
+                id,
+                seq,
+                retired: false,
+            },
+        );
+        Some(seq)
+    }
+
+    fn is_current(&self, window: &str, seq: u64) -> bool {
+        matches!(
+            self.windows.get(window),
+            Some(Slot::Open { seq: s, retired: false, .. }) if *s == seq
+        )
+    }
+
+    fn release_at(&mut self, window: &str, seq: u64, denied: bool, now: Instant) {
+        if let Some(Slot::Open {
+            seq: open_seq,
+            retired,
+            ..
+        }) = self.windows.get(window)
+            && *open_seq == seq
+        {
+            if *retired || denied {
+                self.windows
+                    .insert(window.into(), Slot::Cooling(now + COOLDOWN));
+            } else {
+                self.windows.remove(window);
+            }
+        }
+    }
+
+    /// Retires the window's dialog: the one for call `id` or, with `None`, any.
+    fn retire(&mut self, window: &str, id: Option<u32>) {
+        match self.windows.get_mut(window) {
+            Some(Slot::Open {
+                id: open, retired, ..
+            }) if id.is_none_or(|id| id == *open) => *retired = true,
+            // Not open yet: when it comes, it does not open.
+            _ => {
+                if let Some(id) = id {
+                    if self.early.len() == MAX_EARLY {
+                        self.early.remove(0);
+                    }
+                    self.early.push(id);
+                }
+            }
+        }
+    }
+}
+
+const MAX_EARLY: usize = 16;
+static SLOTS: Mutex<Slots> = Mutex::new(Slots::new());
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-fn slots() -> MutexGuard<'static, BTreeMap<String, Slot>> {
+fn slots() -> MutexGuard<'static, Slots> {
     SLOTS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -72,32 +154,7 @@ struct Open {
 
 impl Open {
     fn take(window: &str, id: u32) -> Option<Self> {
-        let mut slots = slots();
-        // One at a time in the whole app: otherwise the agent would cancel the one in one window
-        // and open another in the window next to it, where the user was about to click.
-        let now = Instant::now();
-        if slots.values().any(|slot| match slot {
-            Slot::Open { .. } => true,
-            Slot::Cooling(until) => now < *until,
-            Slot::Early(_) => false,
-        }) {
-            return None;
-        }
-        if let Some(Slot::Early(early)) = slots.get(window)
-            && *early == id
-        {
-            slots.remove(window);
-            return None;
-        }
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        slots.insert(
-            window.into(),
-            Slot::Open {
-                id,
-                seq,
-                retired: false,
-            },
-        );
+        let seq = slots().take_at(window, id, Instant::now())?;
         Some(Open {
             window: window.into(),
             seq,
@@ -108,50 +165,45 @@ impl Open {
     /// Whether this dialog still stands (has not been retired).
     fn watch(&self) -> impl Fn() -> bool + Send + 'static {
         let (window, seq) = (self.window.clone(), self.seq);
-        move || {
-            matches!(slots().get(&window),
-                Some(Slot::Open { seq: s, retired: false, .. }) if *s == seq)
-        }
+        move || slots().is_current(&window, seq)
     }
 }
 
 impl Drop for Open {
     fn drop(&mut self) {
-        let mut slots = slots();
-        if let Some(Slot::Open { seq, retired, .. }) = slots.get(&self.window)
-            && *seq == self.seq
-        {
-            if *retired || self.denied {
-                slots.insert(
-                    self.window.clone(),
-                    Slot::Cooling(Instant::now() + COOLDOWN),
-                );
-            } else {
-                slots.remove(&self.window);
-            }
-        }
+        slots().release_at(&self.window, self.seq, self.denied, Instant::now());
     }
+}
+
+/// Outcome of trying to take the app's dialog slot for a call.
+enum Take {
+    Open(Open),
+    NotAsked,
+    Closed,
+}
+
+/// Takes the slot only while `live()` (the agent call that triggered `confirm`) is still active.
+/// Checking `live()` after reserving `Slot::Open`, together with `calls.disconnect()` before
+/// `page_gone()` on reload or close, closes the race where a page reloads while an agent-triggered
+/// `confirm` (`call: Some(_)`) is in flight. Manual app calls without a `call` id have no pending
+/// call to check and pass `live() == true`.
+fn take_for(window: &str, id: u32, live: impl Fn() -> bool) -> Take {
+    if !live() {
+        return Take::Closed;
+    }
+    let Some(open) = Open::take(window, id) else {
+        return Take::NotAsked;
+    };
+    if !live() {
+        drop(open);
+        return Take::Closed;
+    }
+    Take::Open(open)
 }
 
 /// Retires the window's dialog: the one for call `id` or, with `None`, any.
 fn retire(window: &str, id: Option<u32>) {
-    let mut slots = slots();
-    match slots.get_mut(window) {
-        Some(Slot::Open {
-            id: open, retired, ..
-        }) => {
-            if id.is_none_or(|id| id == *open) {
-                *retired = true;
-            }
-        }
-        // Not cleared during the cooldown: the next one would wait less.
-        Some(Slot::Cooling(until)) if Instant::now() < *until => {}
-        _ => {
-            if let Some(id) = id {
-                slots.insert(window.into(), Slot::Early(id));
-            }
-        }
-    }
+    slots().retire(window, id);
 }
 
 /// The page aborts call `id`: its dialog closes as `no`.
@@ -203,7 +255,7 @@ pub(crate) async fn confirm<R: Runtime>(
     call: Option<u64>,
 ) -> Result<bool, String> {
     // Only pages on the list, like `hello`: the capability alone is not enough.
-    webview.ui_sdk().check(&webview, "confirm")?;
+    let calls = webview.ui_sdk().check(&webview, "confirm")?;
     let window = webview.window();
     if !showable(&text, 600, true) || ![&title, &yes, &no].iter().all(|s| showable(s, 40, false)) {
         return Err(
@@ -222,10 +274,20 @@ pub(crate) async fn confirm<R: Runtime>(
             .log_book()
             .answered(window.label(), call, answer)
     };
-    // With a dialog open in the app, or a retired one just closed, no other one opens.
-    let Some(open) = Open::take(window.label(), id) else {
-        note("not asked");
-        return Ok(false);
+    // With a dialog open in the app, a retired/declined one cooling down, or the originating call
+    // already gone (page reload, close or cancel), no dialog opens.
+    let open = match take_for(window.label(), id, || {
+        call.is_none_or(|c| calls.is_pending(c))
+    }) {
+        Take::Open(open) => open,
+        Take::NotAsked => {
+            note("not asked");
+            return Ok(false);
+        }
+        Take::Closed => {
+            note("closed");
+            return Ok(false);
+        }
     };
     let (tx, mut rx) = tauri::async_runtime::channel(1);
     #[cfg(windows)]
@@ -284,6 +346,271 @@ pub(crate) async fn confirm<R: Runtime>(
     let answer = rx.recv().await.unwrap_or("closed");
     note(answer);
     Ok(answer == "allowed")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        Take(usize, u32),
+        Retire(usize, Option<u32>),
+        Release(bool),
+        Advance(u64),
+    }
+
+    fn op_strategy() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            (0usize..3, 0u32..8).prop_map(|(w, id)| Op::Take(w, id)),
+            (0usize..3, prop::option::of(0u32..8)).prop_map(|(w, id)| Op::Retire(w, id)),
+            any::<bool>().prop_map(Op::Release),
+            (0u64..2500).prop_map(Op::Advance),
+        ]
+    }
+
+    proptest! {
+        /// A `dismiss` that arrives before its `confirm` keeps the dialog from opening, whatever
+        /// other dismisses of that window arrive around it (they can arrive out of order).
+        #[test]
+        fn dismissed_before_opening_never_opens(
+            id in proptest::num::u32::ANY,
+            others in proptest::collection::vec(proptest::num::u32::ANY, 0..8),
+            at in 0..8usize,
+        ) {
+            proptest::prop_assume!(!others.contains(&id));
+            let mut slots = Slots::new();
+            let now = Instant::now();
+            let mut order = others.clone();
+            order.insert(at.min(others.len()), id);
+            for id in order {
+                slots.retire("main", Some(id));
+            }
+            proptest::prop_assert!(slots.take_at("main", id, now).is_none());
+        }
+
+        /// Across multiple windows: at most one dialog is open in the whole app, retiring an open
+        /// dialog makes `is_current` false, releasing a declined or retired dialog blocks every
+        /// window for `COOLDOWN`, taking when free and non-early succeeds, and an expired cooldown
+        /// never swallows an early `retire`.
+        #[test]
+        fn slots_enforce_single_dialog_and_global_cooldown_across_windows(
+            ops in proptest::collection::vec(op_strategy(), 1..60),
+        ) {
+            const WINS: [&str; 3] = ["main", "overlay", "third"];
+            let mut slots = Slots::new();
+            let mut now = Instant::now();
+            // Independent reference model: (window, id, seq, retired) + early queue + cooldown.
+            let mut open: Option<(&str, u32, u64, bool)> = None;
+            let mut early: Vec<u32> = Vec::new();
+            let mut cooling_until: Option<Instant> = None;
+
+            for op in ops {
+                match op {
+                    Op::Take(w, id) => {
+                        let win = WINS[w];
+                        let got = slots.take_at(win, id, now);
+                        let busy = open.is_some() || cooling_until.is_some_and(|u| now < u);
+                        if busy {
+                            proptest::prop_assert!(
+                                got.is_none(),
+                                "opened while busy or cooling: win={win} open={open:?}"
+                            );
+                        } else if let Some(at) = early.iter().position(|e| *e == id) {
+                            early.remove(at);
+                            proptest::prop_assert!(
+                                got.is_none(),
+                                "opened an early-dismissed id={id}"
+                            );
+                        } else {
+                            let seq = got.expect("expected take_at to open when free and not early");
+                            open = Some((win, id, seq, false));
+                        }
+                    }
+                    Op::Retire(w, id) => {
+                        let win = WINS[w];
+                        slots.retire(win, id);
+                        match &mut open {
+                            Some((ow, oid, seq, retired))
+                                if *ow == win && id.is_none_or(|x| x == *oid) =>
+                            {
+                                *retired = true;
+                                proptest::prop_assert!(
+                                    !slots.is_current(ow, *seq),
+                                    "retire failed to clear is_current for open dialog"
+                                );
+                            }
+                            _ => {
+                                if let Some(id) = id {
+                                    if early.len() == MAX_EARLY {
+                                        early.remove(0);
+                                    }
+                                    early.push(id);
+                                }
+                            }
+                        }
+                    }
+                    Op::Release(denied) => {
+                        if let Some((ow, _, seq, retired)) = open.take() {
+                            slots.release_at(ow, seq, denied, now);
+                            if retired || denied {
+                                cooling_until = Some(now + COOLDOWN);
+                            }
+                        }
+                    }
+                    Op::Advance(ms) => {
+                        now += Duration::from_millis(ms);
+                    }
+                }
+                if let Some((ow, _, seq, retired)) = open {
+                    proptest::prop_assert_eq!(slots.is_current(ow, seq), !retired);
+                }
+                let open_count = slots
+                    .windows
+                    .values()
+                    .filter(|s| matches!(s, Slot::Open { .. }))
+                    .count();
+                proptest::prop_assert!(open_count <= 1, "more than one dialog open: {open_count}");
+            }
+
+            // After an expired cooldown, an early retire still prevents that id from opening.
+            let after = now + COOLDOWN + Duration::from_millis(1);
+            if let Some((ow, _, seq, _)) = open {
+                slots.release_at(ow, seq, true, now);
+            }
+            slots.retire("main", Some(999));
+            proptest::prop_assert!(slots.take_at("main", 999, after).is_none());
+        }
+
+        /// `showable` rejects control characters (except `\n` when allowed), bidi marks and
+        /// strings above `max`; `visible` rejects whitespace and invisible/ignorable characters.
+        #[test]
+        fn showable_and_visible_reject_control_bidi_and_invisible(
+            prefix in "[a-zA-Z0-9 ]{0,15}",
+            suffix in "[a-zA-Z0-9 ]{0,15}",
+            bad in prop_oneof![
+                Just('\0'),
+                Just('\t'),
+                Just('\r'),
+                Just('\u{001b}'),
+                Just('\u{061c}'),
+                Just('\u{200e}'),
+                Just('\u{200f}'),
+                proptest::char::range('\u{2028}', '\u{202e}'),
+                proptest::char::range('\u{2066}', '\u{2069}'),
+            ],
+            invis in proptest::collection::vec(
+                prop_oneof![
+                    Just(' '),
+                    Just('\u{00ad}'),
+                    Just('\u{200b}'),
+                    Just('\u{2060}'),
+                    Just('\u{feff}'),
+                ],
+                0..10,
+            ),
+        ) {
+            let poisoned = format!("{prefix}{bad}{suffix}");
+            proptest::prop_assert!(!showable(&poisoned, 600, true));
+            proptest::prop_assert!(!showable(&poisoned, 40, false));
+            let with_nl = format!("{prefix}\n{suffix}");
+            proptest::prop_assert!(!showable(&with_nl, 40, false));
+            proptest::prop_assert!(showable(&with_nl, 600, true));
+            let invisible: String = invis.into_iter().collect();
+            proptest::prop_assert!(!visible(&invisible), "invisible accepted: {invisible:?}");
+            let over = "a".repeat(41);
+            proptest::prop_assert!(!showable(&over, 40, false));
+        }
+    }
+
+    /// Reproduces the reload-with-confirm-in-flight race across all three interleavings:
+    /// (1) reload completes before `take_for`;
+    /// (2) reload runs right between `take_for`'s first `live()` check and `Open::take` (the
+    ///     exact TOCTOU window closed by the second `live()` check);
+    /// (3) reload runs after `Open::take`, before the native dialog is shown (`current()`).
+    #[test]
+    fn reload_with_confirm_in_flight_never_opens_dialog() {
+        use std::cell::Cell;
+        use tauri_plugin_ui_sdk_core::{Calls, Page};
+        #[derive(Clone)]
+        struct Sink;
+        impl Page for Sink {
+            fn send(&self, _: serde_json::Value) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let start_call = |calls: &std::sync::Arc<Calls<Sink>>| {
+            calls.connect(Sink);
+            let (id_tx, id_rx) = std::sync::mpsc::channel();
+            let c = calls.clone();
+            let handle = rt.spawn(async move {
+                c.call_noted("act", serde_json::json!({}), |id| {
+                    let _ = id_tx.send(id);
+                })
+                .await
+            });
+            let call_id = rt.block_on(async {
+                tokio::task::yield_now().await;
+                id_rx.recv().unwrap()
+            });
+            assert!(calls.is_pending(call_id));
+            (call_id, handle)
+        };
+
+        let calls = std::sync::Arc::new(Calls::default());
+
+        // Interleaving 1: reload (`disconnect` then `page_gone`) finishes BEFORE `take_for`.
+        let (call_id, handle) = start_call(&calls);
+        calls.disconnect();
+        page_gone("reload-win-1");
+        assert!(matches!(
+            take_for("reload-win-1", 41, || calls.is_pending(call_id)),
+            Take::Closed
+        ));
+        let _ = rt.block_on(handle);
+
+        // Interleaving 2 (TOCTOU): first `live()` sees `true`, then reload (`disconnect` +
+        // `page_gone`) completes BEFORE `Open::take` reserves the slot; the second `live()` in
+        // `take_for` must catch it, drop the reservation and return `Take::Closed`.
+        let (call_id, handle) = start_call(&calls);
+        let reloaded = Cell::new(false);
+        let got = take_for("reload-win-2", 42, || {
+            let was = calls.is_pending(call_id);
+            if !reloaded.replace(true) {
+                calls.disconnect();
+                page_gone("reload-win-2");
+            }
+            was
+        });
+        assert!(
+            matches!(got, Take::Closed),
+            "second live() must reject TOCTOU reload"
+        );
+        assert!(
+            !slots().windows.contains_key("reload-win-2"),
+            "slot must be released cleanly on TOCTOU abort"
+        );
+        let _ = rt.block_on(handle);
+
+        // Interleaving 3: `take_for` takes the slot, THEN reload runs before the dialog opens:
+        // `current()` is false, so no dialog opens.
+        let (call_id, handle) = start_call(&calls);
+        let Take::Open(open) = take_for("reload-win-3", 43, || calls.is_pending(call_id)) else {
+            panic!("expected Take::Open while call is still pending");
+        };
+        let current = open.watch();
+        calls.disconnect();
+        page_gone("reload-win-3");
+        assert!(!current(), "dialog must be retired after page_gone");
+        drop(open);
+        slots().windows.remove("reload-win-3");
+        let _ = rt.block_on(handle);
+    }
 }
 
 #[cfg(windows)]

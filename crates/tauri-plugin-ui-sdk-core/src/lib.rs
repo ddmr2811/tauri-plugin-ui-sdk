@@ -20,6 +20,12 @@ use std::{
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
+/// Locks `m` even if a thread panicked while holding it: what it guards stays valid.
+#[doc(hidden)]
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Timeout of each tool: `act` waits longer because UI SDK's `allow` can take up to 5 min for
 /// the user to answer.
 pub fn limit(tool: &str) -> Duration {
@@ -119,7 +125,7 @@ impl<P: Page> Default for Calls<P> {
 
 impl<P: Page> Calls<P> {
     fn state(&self) -> MutexGuard<'_, State<P>> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.state)
     }
 
     /// Switches connection. Each pending call of the previous one gets `cancel` on the old
@@ -161,6 +167,11 @@ impl<P: Page> Calls<P> {
             Some(tx) => tx.send(reply).is_ok(),
             None => false,
         }
+    }
+
+    /// Whether call `id` is still waiting for a reply on the current connection.
+    pub fn is_pending(&self, id: u64) -> bool {
+        self.state().pending.contains_key(&id)
     }
 
     /// Calls a tool of the page and waits for its reply with the timeout of [`limit`].

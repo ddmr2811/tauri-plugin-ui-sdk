@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/) (before 1.0, a minor bump may break things).
 
-## [0.1.0] - 2026-11-30
+## [0.1.0] - 2026-12-01
 
 First public release: `tauri-plugin-ui-sdk`, `tauri-plugin-ui-sdk-core` and `ui-sdk-mcp` on crates.io, `tauri-plugin-ui-sdk-api` on npm. Tested with UI SDK `0.1.0-beta.20` and Tauri 2.13.
 

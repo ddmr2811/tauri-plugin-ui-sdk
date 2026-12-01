@@ -38,7 +38,7 @@ pub fn summary(tool: &str, input: &Value, reply: Result<&Value, &str>) -> Summar
         }
         Err(e) => (false, Some(e.to_owned())),
     };
-    let mut hidden = Vec::new();
+    let mut hidden = false;
     let input = match tool {
         "snapshot" | "query" | "changes" => short(input, 0),
         _ => act(input, reply.ok(), &mut hidden),
@@ -50,7 +50,7 @@ pub fn summary(tool: &str, input: &Value, reply: Result<&Value, &str>) -> Summar
     };
     let error = error.map(
         |e| match reply.ok().and_then(|r| r["error"]["step"].as_u64()) {
-            _ if hidden.is_empty() => cut(&e, MAX_ERROR),
+            _ if !hidden => cut(&e, MAX_ERROR),
             Some(step) => format!("{REDACTED} (step {step})"),
             None => REDACTED.to_owned(),
         },
@@ -58,28 +58,29 @@ pub fn summary(tool: &str, input: &Value, reply: Result<&Value, &str>) -> Summar
     Summary { input, ok, error }
 }
 
-/// The steps of `act`. What is not shown in clear goes to `hidden`, to remove it from the error.
-fn act(input: &Value, result: Option<&Value>, hidden: &mut Vec<Value>) -> Value {
+/// The steps of `act`. `hidden`: something is not shown in clear, so neither is the error.
+fn act(input: &Value, result: Option<&Value>, hidden: &mut bool) -> Value {
     let Some(steps) = input["steps"].as_array() else {
-        leaves(input, hidden);
+        *hidden |= leaves(input);
         return json!("[not a list of steps]");
     };
-    for (key, value) in input.as_object().into_iter().flatten() {
-        if key != "steps" {
-            leaves(value, hidden);
-        }
-    }
+    // Not even the names of other keys: UI SDK repeats them in its message.
+    *hidden |= input
+        .as_object()
+        .is_some_and(|m| m.keys().any(|k| k != "steps"));
     let done = |i: usize| done(result, i);
     let mut out = Vec::new();
     for (i, step) in steps.iter().enumerate() {
         let Value::Object(step) = step else {
-            leaves(step, hidden);
+            *hidden |= leaves(step);
             if i < MAX_ITEMS {
                 out.push(json!(REDACTED));
             }
             continue;
         };
         let mut item = Map::new();
+        // Nothing of the step was hidden.
+        let mut clear = true;
         for (key, value) in step {
             match key.as_str() {
                 "ref" | "action" if value.is_string() => {
@@ -90,16 +91,22 @@ fn act(input: &Value, result: Option<&Value>, hidden: &mut Vec<Value>) -> Value 
                     if shown {
                         item.insert(key.clone(), short(value, 1));
                     } else {
-                        leaves(value, hidden);
+                        *hidden |= leaves(value);
+                        clear = false;
                         item.insert(key.clone(), json!(REDACTED));
                     }
                 }
-                // What UI SDK does not expect (e.g. `value` instead of `args`) is not kept.
-                _ => leaves(value, hidden),
+                // What UI SDK does not expect (e.g. `value` instead of `args`) is not kept, nor its
+                // name.
+                _ => {
+                    *hidden = true;
+                    clear = false;
+                }
             }
         }
-        // What UI SDK says the step did (`Pressed "Delete".`), already without the private parts.
-        if let Some(said) = done(i).and_then(|s| s["result"].as_str()) {
+        // What UI SDK says the step did (`Pressed "Delete".`), if nothing of the step was hidden:
+        // on a private control it still names the option pressed.
+        if let Some(said) = done(i).and_then(|s| s["result"].as_str()).filter(|_| clear) {
             item.insert("result".into(), json!(cut(said, MAX_TEXT)));
         }
         if i < MAX_ITEMS {
@@ -142,13 +149,13 @@ pub fn touched_secret(result: Option<&Value>, i: usize) -> bool {
     })
 }
 
-/// The strings and numbers in `value`.
-fn leaves(value: &Value, out: &mut Vec<Value>) {
+/// Whether `value` holds any value (a string, number, boolean or null), not only empty lists and
+/// objects.
+fn leaves(value: &Value) -> bool {
     match value {
-        Value::String(_) | Value::Number(_) => out.push(value.clone()),
-        Value::Array(items) => items.iter().for_each(|v| leaves(v, out)),
-        Value::Object(map) => map.values().for_each(|v| leaves(v, out)),
-        _ => {}
+        Value::Array(items) => items.iter().any(leaves),
+        Value::Object(map) => map.values().any(leaves),
+        _ => true,
     }
 }
 
@@ -191,6 +198,8 @@ fn cut(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use proptest::strategy::Strategy;
+
     use super::*;
 
     const SECRET: &str = "s3cr3t-4711";
@@ -224,6 +233,11 @@ mod tests {
             "message": format!("like \"args\": [\"{}…. No step ran.", &long[..58])
         }});
         assert!(!leaks(&summary("act", &input, Ok(&result))));
+        // Nor a key the summary leaves out, even with nothing in it.
+        let input = json!({ "steps": [{ "ref": "API key", "action": "setValue", SECRET: [] }] });
+        let result = json!({ "ok": false, "error": {
+            "message": format!("steps[0] has \"{SECRET}\", which a step doesn't take.") } });
+        assert!(!leaks(&summary("act", &input, Ok(&result))));
     }
 
     #[test]
@@ -245,6 +259,86 @@ mod tests {
             { "component": "input", "key": "value", "value": "Atlas" }] }] });
         let s = summary("act", &set("Atlas"), Ok(&public));
         assert_eq!(s.input["steps"][0]["args"], json!(["Atlas"]));
+    }
+
+    proptest::proptest! {
+        /// Whatever the type of a value the summary does not show, and wherever the agent put it,
+        /// an error that repeats it is not kept either.
+        #[test]
+        fn a_value_not_shown_is_not_in_the_error(
+            secret in proptest::prop_oneof![
+                proptest::bool::ANY.prop_map(Value::from),
+                "S3[a-z0-9]{8}".prop_map(Value::from),
+                (1_000_000_000u64..).prop_map(Value::from),
+            ],
+            place in 0..5usize,
+        ) {
+            let input = match place {
+                0 => json!({ "steps": [{ "ref": "Secret", "action": "setChecked", "args": [secret] }] }),
+                1 => json!({ "steps": [{ "ref": "Secret", "action": "setChecked", "value": secret }] }),
+                2 => json!({ "steps": [secret] }),
+                3 => json!({ "steps": [], "value": secret }),
+                _ => json!({ "ref": "Secret", "action": "setChecked", "args": [secret] }),
+            };
+            let shown = secret.as_str().map_or(secret.to_string(), str::to_owned);
+            let result = json!({ "ok": false, "error": {
+                "message": format!("steps[0] … like \"args\": [{secret}]. No step ran.") } });
+            let s = summary("act", &input, Ok(&result));
+            proptest::prop_assert!(!format!("{} {:?}", s.input, s.error).contains(&shown), "{s:?}");
+        }
+
+        /// Whenever any change of a step touches a private value (in `value` or `previous`), or
+        /// the tool is not one of the read-only ones, the secret never appears in `input`,
+        /// `result` or `error`, even if another public change happens to echo the same value, and
+        /// the summarized input stays within `MAX_INPUT`.
+        #[test]
+        fn private_step_never_leaks_args_result_or_error_and_respects_size_cap(
+            secret in "SEC_[a-z0-9]{8,24}",
+            tool in proptest::prop_oneof![
+                proptest::strategy::Just("act".to_owned()),
+                "[a-z]{3,12}".prop_filter("not read-only", |t| !matches!(t.as_str(), "snapshot" | "query" | "changes")),
+            ],
+            redact_in_previous in proptest::bool::ANY,
+            echo_in_other_change in proptest::bool::ANY,
+            extra_public in 0..4usize,
+            pad_steps in 0..25usize,
+        ) {
+            let mut steps = vec![json!({ "ref": "Secret", "action": "setValue", "args": [secret] })];
+            for k in 0..pad_steps {
+                steps.push(json!({ "ref": format!("Field {k}"), "action": "setValue", "args": ["x".repeat(120)] }));
+            }
+            let mut changes = Vec::new();
+            for k in 0..extra_public {
+                changes.push(json!({ "component": "tabs", "key": "value", "value": format!("tab-{k}") }));
+            }
+            if echo_in_other_change {
+                changes.push(json!({ "component": "tabs", "key": "value", "value": secret }));
+            }
+            if redact_in_previous {
+                changes.push(json!({ "component": "input", "key": "value", "previous": REDACTED, "value": "" }));
+            } else {
+                changes.push(json!({ "component": "input", "key": "value", "value": REDACTED }));
+            }
+            let result = json!({
+                "ok": false,
+                "steps": [{ "step": 0, "result": format!("Set \"{secret}\"."), "changes": changes }],
+                "error": { "step": 0, "message": format!("failed with \"{secret}\"") },
+            });
+            let s = summary(&tool, &json!({ "steps": steps }), Ok(&result));
+            proptest::prop_assert!(!format!("{} {:?}", s.input, s.error).contains(&secret), "{s:?}");
+            proptest::prop_assert!(s.input.to_string().len() <= MAX_INPUT, "{}", s.input.to_string().len());
+        }
+    }
+
+    #[test]
+    fn a_press_on_a_private_option_does_not_keep_what_ui_sdk_says_it_pressed() {
+        // UI SDK names the button it pressed in clear (`Pressed "…"`), also on a private control.
+        let input = json!({ "steps": [{ "ref": "Plan", "action": "press", "args": [SECRET] }] });
+        for changes in [json!([{ "key": "value", "value": REDACTED }]), json!([])] {
+            let result = json!({ "ok": true, "steps": [{ "step": 0,
+                "result": format!("Pressed \"{SECRET}\"."), "changes": changes }] });
+            assert!(!leaks(&summary("act", &input, Ok(&result))));
+        }
     }
 
     #[test]
